@@ -12,6 +12,7 @@ import shutil
 
 import numpy as np
 
+from ai_racing.config import parse_config_args
 from ai_racing.logging import configure_logging
 from ai_racing.planning.artifacts import PLAN_CSV, PLAN_FORMAT, PLAN_SUMMARY
 from ai_racing.planning.racing_line import DEFAULT_CONTROL_SMOOTHING, PLAN_COLUMNS, plan_racing_line
@@ -42,8 +43,11 @@ def main() -> int:
     parser.add_argument("--max-fx", type=float, default=defaults.max_fx, help="Longitudinal force limit in N.")
     parser.add_argument("--max-fy", type=float, default=defaults.max_fy, help="Lateral force limit in N.")
     parser.add_argument("--output-dir", type=Path, help="New result directory under runs/planning by default.")
-    parser.add_argument("--view", action="store_true", help="Open the interactive plots after optimization.")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--view", action=argparse.BooleanOptionalAction, default=False,
+        help="Save planning plots after optimization.",
+    )
+    args = parse_config_args(parser, "plan")
 
     configure_logging()
     try:
@@ -115,10 +119,11 @@ def main() -> int:
         )
         
     # copy run to latest directory
-    latest_dir = _ROOT / "runs" / "planning" / f"{str(args.track)}_latest"
-    if latest_dir.exists():
-        shutil.rmtree(latest_dir)
-    shutil.copytree(output, latest_dir)
+    latest_dir = _ROOT / "runs" / "planning" / f"{Path(args.track).stem}_latest"
+    if output.resolve() != latest_dir.resolve():
+        if latest_dir.exists():
+            shutil.rmtree(latest_dir)
+        shutil.copytree(output, latest_dir)
     return 0
 
 

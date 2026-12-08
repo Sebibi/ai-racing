@@ -12,6 +12,7 @@ dependencies = [
     "pyqtgraph>=0.14.0",
     "pyside6>=6.12.1",
     "pytest>=9.2.0",
+    "pyyaml>=6.0.4",
     "scipy>=1.18.1",
     "tensordict>=0.15.6",
     "torch>=2.15.0",

@@ -19,6 +19,29 @@ build compatible with the training machine.
 See the [agent guide](AGENTS.md) for repository conventions and the
 [development runbook](docs/development.md) for scoped tests and smoke checks.
 
+## Shared YAML configuration
+
+Use [config.yaml](config.yaml) with either entry point.
+
+```sh
+uv run --locked python plan.py --config config.yaml --max-speed 90
+uv run --locked python play.py --config config.yaml --reference opt \
+  --racing-line runs/planning/spielberg_latest --physics-dt 0.02 --controller-dt 0.02
+```
+
+`shared` sets the track, vehicle, mass, and force limits for both scripts.
+`plan` controls the optimizer and its plot export. `play` controls the rollout,
+reference, and video. Keys use underscores, such as `physics_dt` for
+`--physics-dt`. Command-line flags take priority, followed by the script's
+section and then `shared`. Set a script's key to `null` to use its normal
+fallback, including saved plan settings during playback. Relative paths
+in YAML are resolved from the YAML file's directory. CLI paths are relative
+to the working directory.
+
+Use `play.render: false` or `--no-render` for metrics-only playback. Use
+`--no-view` to override `plan.view: true`. Both scripts also work with
+command-line flags alone.
+
 ## Repository layout
 
 | Path | Responsibility |

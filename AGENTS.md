@@ -15,6 +15,7 @@ under [data/tracks/](data/tracks/README.md).
 
 | Area | Entry points and owners |
 | --- | --- |
+| Entry point configuration | `config.yaml` documents shared settings. `ai_racing/config.py` maps YAML values to the CLI flags and applies overrides. |
 | Track geometry and imports | `ai_racing/tracks/track.py` owns periodic splines. `csv.py` parses data and `catalog.py` resolves presets and circuit files. |
 | Controllers | `ai_racing/controllers/base.py` defines `step`, `reset`, `save`, and `load`. `stanley.py` is the current tracking controller. |
 | Vehicle and simulation | `ai_racing/simulation/point_mass.py` owns the vehicle models. `centerline.py` samples references and schedules control and physics. `rollout.py` records telemetry. |

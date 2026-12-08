@@ -1,0 +1,33 @@
+shared:
+  track: spielberg
+  vehicle: point_mass
+  mass: 800.0
+  max_fx: 12000.0
+  max_fy: 24000.0
+
+plan:
+  mesh_step: 6.0
+  margin: 0.5
+  max_speed: null
+  control_smoothing: 0.05
+  max_iterations: null
+  output_dir: null
+  view: true
+
+play:
+  controller: stanley
+  checkpoint: null
+  # reference: centerline
+  # racing_line: null
+  reference: opt
+  racing_line: runs/planning/spielberg_latest
+  speed: null
+  seconds: null
+  device: cpu
+  physics_dt: 0.02
+  controller_dt: 0.02
+  render: true
+  fps: 10
+  playback_rate: 2.0
+  camera_width: 140.0
+  output_dir: null
