@@ -16,6 +16,9 @@ The entry point logs the PyTorch and TorchRL versions and CUDA availability. The
 current lockfile selects CPU PyTorch. GPU training will require selecting a CUDA
 build compatible with the training machine.
 
+See the [agent guide](AGENTS.md) for repository conventions and the
+[development runbook](docs/development.md) for scoped tests and smoke checks.
+
 ## Repository layout
 
 | Path | Responsibility |
