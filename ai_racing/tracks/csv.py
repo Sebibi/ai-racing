@@ -3,11 +3,21 @@ from pathlib import Path
 
 import numpy as np
 
-from .track import Track
+from .track import RacingLine, Track
 
 _BOUNDARY_COLUMNS = ("center_x", "center_y", "left_x", "left_y", "right_x", "right_y")
 _WIDTH_COLUMNS = ("center_x", "center_y", "left_width", "right_width")
 _TUM_WIDTH_COLUMNS = ("x_m", "y_m", "w_tr_left_m", "w_tr_right_m")
+
+
+def load_racing_line(path: str | Path) -> RacingLine:
+    """Load x_m,y_m samples in driving order, starting at the lap origin."""
+    with Path(path).open(encoding="utf-8-sig", newline="") as file:
+        header = file.readline().strip().removeprefix("#").strip()
+        if [column.strip() for column in header.split(",")] != ["x_m", "y_m"]:
+            raise ValueError("Racing line CSV must have x_m,y_m columns.")
+        points = np.loadtxt(file, delimiter=",", ndmin=2)
+    return RacingLine(points)
 
 
 def load_csv(path: str | Path) -> Track:

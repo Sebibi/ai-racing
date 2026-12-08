@@ -118,25 +118,54 @@ class Track(nn.Module):
         `(*station.shape, 2)`. Give stations on the track's device and dtype
         to avoid copies during rollouts.
         """
-        station = torch.as_tensor(
-            station, device=self._stations.device, dtype=self._stations.dtype
-        )
-        station = torch.remainder(station, self._stations[-1]).contiguous()
-        segment = torch.searchsorted(self._stations[1:-1], station, right=True)
-        offset = (station - self._stations[segment])[..., None, None]
-        cubic, quadratic, linear, constant = self._coefficients[segment].unbind(dim=-3)
-
-        if derivative == 0:
-            value = ((cubic * offset + quadratic) * offset + linear) * offset + constant
-        elif derivative == 1:
-            value = (3 * cubic * offset + 2 * quadratic) * offset + linear
-        elif derivative == 2:
-            value = 6 * cubic * offset + 2 * quadratic
-        else:
-            raise ValueError("Derivative order must be 0, 1, or 2.")
-
+        value = _sample_spline(self._stations, self._coefficients, station, derivative)
         center, left, right = value.unbind(dim=-2)
         return TrackSection(center, left, right)
+
+    def sample_center(self, station: Tensor | float, *, derivative: int = 0) -> Tensor:
+        """Evaluate just the centerline at the given lap stations."""
+        return _sample_spline(self._stations, self._coefficients[:, :, 0], station, derivative)
+
+
+class RacingLine(nn.Module):
+    """An ordered closed racing line, parameterized by its own lap stations."""
+
+    def __init__(self, points: ArrayLike) -> None:
+        super().__init__()
+        points = np.asarray(points, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] != 2:
+            raise ValueError("Racing line must contain XY points with shape (n, 2).")
+        points = _open_loop(points)
+        closed = np.concatenate((points, points[:1]))
+        stations = _lap_stations(closed)
+        spline = CubicSpline(stations, closed, bc_type="periodic")
+        self.register_buffer("_stations", torch.from_numpy(stations))
+        self.register_buffer("_coefficients", torch.from_numpy(spline.c.swapaxes(0, 1).copy()))
+
+    @property
+    def lap_length(self) -> Tensor:
+        return self._stations[-1].clone()
+
+    def sample_center(self, station: Tensor | float, *, derivative: int = 0) -> Tensor:
+        """Evaluate the racing line with periodic wrapping."""
+        return _sample_spline(self._stations, self._coefficients, station, derivative)
+
+
+def _sample_spline(
+    knots: Tensor, coefficients: Tensor, station: Tensor | float, derivative: int
+) -> Tensor:
+    station = torch.as_tensor(station, device=knots.device, dtype=knots.dtype)
+    station = torch.remainder(station, knots[-1]).contiguous()
+    segment = torch.searchsorted(knots[1:-1], station, right=True)
+    offset = (station - knots[segment]).reshape(station.shape + (1,) * (coefficients.ndim - 2))
+    cubic, quadratic, linear, constant = coefficients[segment].unbind(dim=station.ndim)
+    if derivative == 0:
+        return ((cubic * offset + quadratic) * offset + linear) * offset + constant
+    if derivative == 1:
+        return (3 * cubic * offset + 2 * quadratic) * offset + linear
+    if derivative == 2:
+        return 6 * cubic * offset + 2 * quadratic
+    raise ValueError("Derivative order must be 0, 1, or 2.")
 
 
 def _open_loop(rows: NDArray[np.float64]) -> NDArray[np.float64]:

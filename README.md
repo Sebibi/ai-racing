@@ -9,7 +9,7 @@ From the repository root, use Python 3.13 and uv.
 ```sh
 uv sync --locked
 uv run --locked python main.py
-uv run --locked python -m unittest discover -s tests -t .
+uv run --locked python -m pytest
 ```
 
 The entry point logs the PyTorch and TorchRL versions and CUDA availability. The
@@ -20,17 +20,17 @@ build compatible with the training machine.
 
 | Path | Responsibility |
 | --- | --- |
-| `ai_racing/controllers/` | Shared controller interface and future Stanley/PID, MPC, PPO, SAC, imitation learning, and flow matching implementations. |
+| `ai_racing/controllers/` | Shared controller interface, Stanley tracking, and future control and learning methods. |
 | `ai_racing/tracks/` | Shared circuit geometry, loading, and validation. |
-| `ai_racing/simulation/` | Batched PyTorch simulation and vehicle dynamics. Start with a point mass and a circular acceleration limit, then extend the traction envelope and add a bicycle model as needed. |
+| `ai_racing/simulation/` | Batched PyTorch vehicle dynamics and centerline simulation. |
 | `ai_racing/planning/` | Full-lap racing-line optimization with CasADi. |
 | `ai_racing/rendering/` | PyQtGraph live visualization and video export from recorded rollouts. |
 | `ai_racing/experiments/` | Training and evaluation entry points and Weights & Biases tracking. |
-| `tests/` | `unittest` tests organized by the corresponding `ai_racing/` package and module. |
+| `tests/` | Tests organized by the corresponding `ai_racing/` package and module. |
 
 For example, tests for `ai_racing/tracks/csv.py` live in
 `tests/tracks/test_csv.py`. To run just the track suite from the repository root,
-use `uv run --locked python -m unittest discover -s tests/tracks -t .`.
+use `uv run --locked python -m pytest tests/tracks`.
 
 ## Track handling
 
@@ -122,6 +122,65 @@ plot_track(window.getPlotItem(), oval())
 window.show()
 app.exec()
 ```
+
+## Point-mass centerline simulation
+
+Run a full nominal lap or set a shorter duration. Add `--plot` to view the
+first vehicle's path after the rollout.
+
+```sh
+uv run --locked python -m ai_racing.simulation.run_centerline
+uv run --locked python -m ai_racing.simulation.run_centerline \
+  --track data/tracks/spielberg.csv --speed 18 --seconds 15 --batch-size 16
+```
+
+`PointMass` integrates world XY position and velocity. Yaw follows the
+velocity direction and is retained at standstill. The action is the local
+force vector `[Fx, Fy]` in newtons, with positive values forward and left.
+Commands outside the traction ellipse are scaled in the same direction
+until `(Fx / max_fx)^2 + (Fy / max_fy)^2 = 1`.
+
+The F1-scale starting configuration uses an 800 kg mass, a 12 kN longitudinal
+limit, a 24 kN lateral limit, and a 20 ms time step. The force limits are fixed
+model parameters, and the Stanley controller uses a 3.4 m effective wheelbase.
+Override the mass and force limits with `--mass`, `--max-fx`, and `--max-fy`.
+[F1 dimensional reference](https://corp.formula1.com/f1-2026-regulations-terminology-update/)
+
+The centerline reference supplies XY position, yaw in radians, signed
+curvature in inverse meters, target speed in m/s, and yaw rate in rad/s.
+Stanley-style cross-track and heading feedback are combined with curvature
+feedforward and proportional speed control. Starts are placed evenly along
+the lap at the requested speed. The rollout reports the largest centerline
+offset and speed error across the batch. With a CUDA-enabled PyTorch build,
+pass `--device cuda` to run track queries, control, and dynamics on the GPU.
+
+### Record and play a run
+
+With FFmpeg and its H.264 encoder (`libx264`) on PATH, run from the checkout:
+
+```sh
+uv run --locked python play.py
+uv run --locked python play.py --track sao_paulo --controller stanley --vehicle point_mass \
+  --reference opt --seconds 30 --playback-rate 1
+```
+
+The default is Spielberg with the Stanley controller, point mass, and
+centerline at 18 m/s for one nominal lap. The MP4 plays at 8× by default.
+Use `--track` with `spielberg`, `sao_paulo`, `circle`, `oval`,
+`rounded_rectangle`, or a track CSV path. Use `--checkpoint controller.json`
+to load a saved Stanley configuration. Playback uses its saved mass for the
+vehicle so the controller and model agree.
+
+`--reference opt` chooses the bundled minimum-curvature line for Spielberg or
+Interlagos. For another track or line, pass `--racing-line path.csv` with
+`x_m,y_m` in driving order starting at the lap origin. Both references use
+the constant speed specified by `--speed`. [Racing line provenance](data/tracks/README.md)
+
+Each run saves `metrics.json` with lap times, speed and tracking errors,
+`plots.png` with the driven path and telemetry, and `rollout.mp4` with the
+animated vehicle and telemetry. The script prints the output directory.
+Runs under `runs/play/` are Git-ignored. Use `--output-dir` to create a run
+in a specific location.
 
 ## Controller contract
 

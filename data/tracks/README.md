@@ -16,3 +16,14 @@ it incorporates are included here.
 Coordinates and widths are in meters. The project uses the first row as its
 start/finish reference and derives planar boundaries from the side widths.
 The resulting geometry and lap distances are approximations.
+
+## Minimum-curvature racing lines
+
+The files in `racelines/` are unmodified XY paths from the same TUM database
+and use the licenses above. The playback script fits a periodic spline to
+each path and supplies a constant target speed.
+
+| Local file | Upstream file | Git blob SHA |
+| --- | --- | --- |
+| `racelines/sao_paulo.csv` | [SaoPaulo.csv](https://github.com/TUMFTM/racetrack-database/blob/master/racelines/SaoPaulo.csv) | `01e129c29c031610ade27bb7c4c227d800f42d4c` |
+| `racelines/spielberg.csv` | [Spielberg.csv](https://github.com/TUMFTM/racetrack-database/blob/master/racelines/Spielberg.csv) | `7f8a6fe720a02cb170d514b3e7fd5abab29184b0` |
