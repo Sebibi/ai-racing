@@ -95,6 +95,21 @@ red_bull_ring = load_csv("data/tracks/spielberg.csv")
 
 ### Plot a circuit
 
+Open a gallery of the three generated tracks and every CSV in `data/tracks/`.
+Each plot shows the lap length, the centerline, both boundaries, and the
+start/finish line in gold.
+
+```sh
+uv run --locked python -m ai_racing.rendering.view_tracks
+```
+
+For a visual smoke check on a headless machine, add `--snapshot`. Each run
+replaces `.track-previews/latest.png` in the Git-ignored preview directory.
+Use the numerical tests for routine checks and generate the preview when
+reviewing changes to track geometry or rendering.
+
+To embed a single circuit in a PyQtGraph plot, use `plot_track`.
+
 ```python
 import pyqtgraph as pg
 

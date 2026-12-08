@@ -8,6 +8,7 @@ dependencies = [
     "casadi>=3.8.2",
     "gymnasium>=1.4.0",
     "numpy>=2.5.4",
+    "optuna>=5.1.0",
     "pyqtgraph>=0.14.0",
     "pyside6>=6.12.1",
     "pytest>=9.2.0",
