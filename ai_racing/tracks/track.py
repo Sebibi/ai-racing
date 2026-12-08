@@ -98,6 +98,11 @@ class Track(nn.Module):
         return self._stations[-1].clone()
 
     @property
+    def knot_stations(self) -> Tensor:
+        """Centerline spline breakpoints including the closing lap station."""
+        return self._stations.clone()
+
+    @property
     def start_finish_line(self) -> Tensor:
         """Endpoints of the linear start/finish spline in left-to-right order."""
         return self._coefficients[0, -1, 1:].clone()
@@ -128,19 +133,29 @@ class Track(nn.Module):
 
 
 class RacingLine(nn.Module):
-    """An ordered closed racing line, parameterized by its own lap stations."""
+    """An ordered closed racing line with an optional periodic speed profile."""
 
-    def __init__(self, points: ArrayLike) -> None:
+    def __init__(self, points: ArrayLike, *, speeds: ArrayLike | None = None) -> None:
         super().__init__()
         points = np.asarray(points, dtype=np.float64)
         if points.ndim != 2 or points.shape[1] != 2:
             raise ValueError("Racing line must contain XY points with shape (n, 2).")
-        points = _open_loop(points)
+        speed_data = None
+        if speeds is not None:
+            speeds = np.asarray(speeds, dtype=np.float64)
+            if speeds.shape != (len(points),) or np.any(speeds <= 0):
+                raise ValueError("Racing line requires one positive speed per point.")
+            rows = _open_loop(np.column_stack((points, speeds)))
+            points = rows[:, :2]
+            speed_data = torch.from_numpy(np.r_[rows[:, 2], rows[0, 2]])
+        else:
+            points = _open_loop(points)
         closed = np.concatenate((points, points[:1]))
         stations = _lap_stations(closed)
         spline = CubicSpline(stations, closed, bc_type="periodic")
         self.register_buffer("_stations", torch.from_numpy(stations))
         self.register_buffer("_coefficients", torch.from_numpy(spline.c.swapaxes(0, 1).copy()))
+        self.register_buffer("_speed_profile", speed_data)
 
     @property
     def lap_length(self) -> Tensor:
@@ -149,6 +164,29 @@ class RacingLine(nn.Module):
     def sample_center(self, station: Tensor | float, *, derivative: int = 0) -> Tensor:
         """Evaluate the racing line with periodic wrapping."""
         return _sample_spline(self._stations, self._coefficients, station, derivative)
+
+    @property
+    def has_speed_profile(self) -> bool:
+        return self._speed_profile is not None
+
+    def sample_speed(self, station: Tensor | float) -> tuple[Tensor, Tensor]:
+        """Return interpolated speed and its derivative with respect to station."""
+        profile = self._speed_profile
+        if profile is None:
+            raise ValueError("This racing line has no speed profile.")
+        station = torch.as_tensor(station, device=self._stations.device, dtype=self._stations.dtype)
+        station = torch.remainder(station, self._stations[-1]).contiguous()
+        segment = torch.searchsorted(self._stations[1:-1], station, right=True)
+        start = self._stations[segment]
+        derivative = (profile[segment + 1] - profile[segment]) / (self._stations[segment + 1] - start)
+        return profile[segment] + derivative * (station - start), derivative
+
+    def profile_lap_time(self) -> Tensor:
+        """Integrate elapsed time along the saved speed profile."""
+        profile = self._speed_profile
+        if profile is None:
+            raise ValueError("This racing line has no speed profile.")
+        return torch.trapezoid(profile.reciprocal(), self._stations)
 
 
 def _sample_spline(

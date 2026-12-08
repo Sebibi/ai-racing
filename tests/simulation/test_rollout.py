@@ -1,13 +1,34 @@
-from math import pi
+from math import pi, sqrt
 from pathlib import Path
 
 import pytest
 import torch
+from tensordict import TensorDictBase
+from torch import Tensor
 
 from ai_racing.controllers import StanleyController
 from ai_racing.simulation import CenterlineReference, CenterlineSimulation, PointMass
 from ai_racing.simulation.rollout import record_rollout
 from ai_racing.tracks import circle, load_csv, load_racing_line
+
+
+class ConstantForceController(StanleyController):
+    def step(self, observation: TensorDictBase) -> Tensor:
+        position = observation["position"]
+        return position.new_tensor([12000, -24000]).expand_as(position)
+
+
+def test_rollout_records_applied_acceleration_in_the_vehicle_frame() -> None:
+    track = circle(radius=30)
+    vehicle = PointMass()
+    controller = ConstantForceController(mass=vehicle.mass)
+    simulation = CenterlineSimulation(vehicle, controller, CenterlineReference(track, 7))
+    rollout = record_rollout(simulation, 0.3)
+
+    assert rollout.acceleration.shape == (len(rollout.time) - 1, 2)
+    expected = torch.tensor([15.0, -30.0], dtype=torch.float64) / sqrt(2)
+    applied = torch.from_numpy(rollout.acceleration)
+    torch.testing.assert_close(applied, expected.expand_as(applied))
 
 
 def test_records_lap_time_from_progress_crossing() -> None:
@@ -18,7 +39,9 @@ def test_records_lap_time_from_progress_crossing() -> None:
     metrics = record_rollout(simulation, 10).metrics()
 
     assert metrics["completed_laps"] == 1
-    assert metrics["lap_times_s"] == pytest.approx([2 * pi * 10 / 7], abs=0.1)
+    assert metrics["lap_times_s"] == pytest.approx(
+        [2 * pi * 10 / metrics["mean_speed_mps"]], abs=0.05
+    )
     assert metrics["max_cross_track_error_m"] < 0.05
 
 

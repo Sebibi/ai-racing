@@ -4,21 +4,33 @@ from math import ceil, isfinite
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from tqdm import tqdm
 
 from .centerline import CenterlineSimulation
 
 
 @dataclass(frozen=True)
 class Rollout:
-    """Telemetry for one vehicle, including the initial sample at time zero."""
+    """Telemetry for one vehicle, including the initial sample at time zero.
+
+    Each acceleration sample describes the interval between adjacent state
+    samples, in the forward/left frame at the start of that interval.
+    """
 
     time: NDArray
     position: NDArray
     speed: NDArray
     progress: NDArray
     cross_track_error: NDArray
-    target_speed: float
+    target_speed: float | NDArray
     lap_length: float
+    yaw: NDArray
+    acceleration: NDArray
+
+    @property
+    def target_speeds(self) -> NDArray:
+        """Return one target speed per telemetry sample."""
+        return np.broadcast_to(self.target_speed, self.time.shape)
 
     def metrics(self) -> dict:
         """Summarize tracking and interpolate times at completed lap stations."""
@@ -31,13 +43,17 @@ class Rollout:
             self.progress[arrivals] - self.progress[arrivals - 1]
         )
         crossings = self.time[arrivals - 1] + fraction * (self.time[arrivals] - self.time[arrivals - 1])
+        min_target = float(np.min(self.target_speed))
+        max_target = float(np.max(self.target_speed))
         return {
             "duration_s": float(self.time[-1]),
             "reference_lap_length_m": self.lap_length,
             "progress_m": float(self.progress[-1]),
             "completed_laps": len(crossings),
             "lap_times_s": np.diff(crossings, prepend=0.0).tolist(),
-            "target_speed_mps": self.target_speed,
+            "target_speed_mps": min_target if min_target == max_target else None,
+            "min_target_speed_mps": min_target,
+            "max_target_speed_mps": max_target,
             "mean_speed_mps": float(self.speed.mean()),
             "max_speed_mps": float(self.speed.max()),
             "rms_speed_error_mps": float(np.sqrt(np.mean(speed_error**2))),
@@ -58,27 +74,37 @@ def record_rollout(simulation: CenterlineSimulation, seconds: float) -> Rollout:
     steps = ceil(seconds / dt)
     state = simulation.reset(length.new_zeros(()))
     history = [state]
-    for _ in range(steps):
+    for _ in tqdm(range(steps), colour="green", desc="Rollout", unit="step", ncols=80):
         state = simulation.step(state)
         history.append(state)
 
-    position, velocity, station = (
+    position, velocity, station, yaw = (
         torch.stack([state[key] for state in history])
-        for key in ("position", "velocity", "station")
+        for key in ("position", "velocity", "station", "yaw")
     )
     desired = reference.sample(station)
-    yaw = desired["yaw"]
-    left = torch.stack((-yaw.sin(), yaw.cos()), dim=-1)
+    reference_yaw = desired["yaw"]
+    left = torch.stack((-reference_yaw.sin(), reference_yaw.cos()), dim=-1)
     offset = ((position - desired["position"]) * left).sum(dim=-1)
     speed = velocity.norm(dim=-1)
-    if not all(torch.isfinite(tensor).all() for tensor in (position, speed, station, offset)):
+    target_speed = desired["speed"]
+    ax_world, ay_world = (velocity.diff(dim=0) / dt).unbind(dim=-1)
+    cos_yaw, sin_yaw = yaw[:-1].cos(), yaw[:-1].sin()
+    acceleration = torch.stack(
+        (cos_yaw * ax_world + sin_yaw * ay_world, -sin_yaw * ax_world + cos_yaw * ay_world),
+        dim=-1,
+    )
+    signals = (position, speed, station, offset, target_speed, yaw, acceleration)
+    if not all(torch.isfinite(tensor).all() for tensor in signals):
         raise ValueError("Rollout produced non-finite telemetry.")
     return Rollout(
-        np.arange(steps + 1) * dt,
-        position.cpu().numpy(),
-        speed.cpu().numpy(),
-        station.cpu().numpy(),
-        offset.cpu().numpy(),
-        reference.speed,
-        length.item(),
+        time=np.arange(steps + 1) * dt,
+        position=position.cpu().numpy(),
+        speed=speed.cpu().numpy(),
+        progress=station.cpu().numpy(),
+        cross_track_error=offset.cpu().numpy(),
+        target_speed=reference.speed if reference.speed is not None else target_speed.cpu().numpy(),
+        lap_length=length.item(),
+        yaw=yaw.cpu().numpy(),
+        acceleration=acceleration.cpu().numpy(),
     )

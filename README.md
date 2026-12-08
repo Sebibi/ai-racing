@@ -32,6 +32,51 @@ For example, tests for `ai_racing/tracks/csv.py` live in
 `tests/tracks/test_csv.py`. To run just the track suite from the repository root,
 use `uv run --locked python -m pytest tests/tracks`.
 
+## Full-lap racing-line planning
+
+```sh
+uv run --locked python plan.py --track spielberg --output-dir runs/planning/spielberg
+uv run --locked python -m ai_racing.rendering.view_plan runs/planning/spielberg
+```
+
+CasADi and IPOPT optimize lap time and control smoothness using spatial
+Hermite–Simpson collocation. The initial line is the centerline, with speeds
+estimated from its curvature and the available acceleration and braking.
+The optimizer varies lateral offset, heading, speed, and longitudinal and
+lateral forces. It enforces the point mass's traction envelope and the track
+corridor on the mesh, with periodic states and forces across start/finish.
+The mesh follows the track spline knots and refines tighter turns.
+[CasADi collocation documentation](https://web.casadi.org/docs/#direct-collocation)
+
+The default starts with a 0.5 m margin from each edge. Adjust it with
+`--margin`, use `--mesh-step` to limit station spacing, and set
+`--max-speed` in m/s to add a top-speed constraint. The simple force-limited
+model can reach very high speeds on long straights. The mass and force
+limits use the simulator's defaults and can be set with `--mass`,
+`--max-fx`, and `--max-fy`. Pass `--vehicle realistic_point_mass` to use a
+smooth L0.5 traction envelope with reduced combined longitudinal and lateral grip.
+
+`--control-smoothing` weights the squared rate of change of the normalized
+longitudinal and lateral forces over time, including across start/finish.
+The default weight is 0.05 s². Use `--control-smoothing 0` for pure lap-time
+optimization. The reported lap time is the predicted driving time.
+
+The run saves `racing_line.csv` with XY, yaw, speed, accelerations, and track
+geometry, plus `summary.json` with the IPOPT result and vehicle settings.
+The viewer takes the run directory or its CSV and saves `plots.png` beside
+it. The plots show the line, speed, longitudinal and lateral acceleration,
+and an acceleration scatter against the traction envelope. Add `--show`
+for interactive plots.
+
+To replay a planned line with its speed profile, pass the same result to
+`play.py`. Playback uses the vehicle model saved with the plan. Use shorter
+controller and physics steps for tracking the higher optimized speeds.
+
+```sh
+uv run --locked python play.py --reference opt --racing-line runs/planning/spielberg \
+  --physics-dt 0.02 --controller-dt 0.02 --seconds 66
+```
+
 ## Track handling
 
 The centerline and both boundaries use periodic cubic splines in world XY
@@ -141,7 +186,7 @@ Commands outside the traction ellipse are scaled in the same direction
 until `(Fx / max_fx)^2 + (Fy / max_fy)^2 = 1`.
 
 The F1-scale starting configuration uses an 800 kg mass, a 12 kN longitudinal
-limit, a 24 kN lateral limit, and a 20 ms time step. The force limits are fixed
+limit, a 24 kN lateral limit, and a 100 ms physics time step. The force limits are fixed
 model parameters, and the Stanley controller uses a 3.4 m effective wheelbase.
 Override the mass and force limits with `--mass`, `--max-fx`, and `--max-fy`.
 [F1 dimensional reference](https://corp.formula1.com/f1-2026-regulations-terminology-update/)
@@ -154,6 +199,11 @@ the lap at the requested speed. The rollout reports the largest centerline
 offset and speed error across the batch. With a CUDA-enabled PyTorch build,
 pass `--device cuda` to run track queries, control, and dynamics on the GPU.
 
+Physics and control each default to 10 Hz. Both rollout scripts accept
+`--physics-dt` and `--controller-dt` in seconds. A force command is held until the
+next controller tick. When that tick falls inside a physics step, integration
+splits there and telemetry stays on the physics time grid.
+
 ### Record and play a run
 
 With FFmpeg and its H.264 encoder (`libx264`) on PATH, run from the checkout:
@@ -162,6 +212,7 @@ With FFmpeg and its H.264 encoder (`libx264`) on PATH, run from the checkout:
 uv run --locked python play.py
 uv run --locked python play.py --track sao_paulo --controller stanley --vehicle point_mass \
   --reference opt --seconds 30 --playback-rate 1
+uv run --locked python play.py --physics-dt 0.02 --controller-dt 0.1
 ```
 
 The default is Spielberg with the Stanley controller, point mass, and
@@ -172,15 +223,26 @@ to load a saved Stanley configuration. Playback uses its saved mass for the
 vehicle so the controller and model agree.
 
 `--reference opt` chooses the bundled minimum-curvature line for Spielberg or
-Interlagos. For another track or line, pass `--racing-line path.csv` with
-`x_m,y_m` in driving order starting at the lap origin. Both references use
-the constant speed specified by `--speed`. [Racing line provenance](data/tracks/README.md)
+Interlagos. Pass `--racing-line` a saved plan or a CSV with `x_m,y_m` in
+driving order starting at the lap origin. A CSV with `speed_mps` supplies
+the target speed profile. `--speed` selects a constant target instead, and
+geometry-only references default to 18 m/s.
+[Bundled racing line provenance](data/tracks/README.md)
 
 Each run saves `metrics.json` with lap times, speed and tracking errors,
 `plots.png` with the driven path and telemetry, and `rollout.mp4` with the
-animated vehicle and telemetry. The script prints the output directory.
-Runs under `runs/play/` are Git-ignored. Use `--output-dir` to create a run
-in a specific location.
+overhead camera and synchronized telemetry. The camera follows the vehicle
+with a little room ahead. Use `--camera-width 90` for a tighter view than
+the default 140 m. The video plots actual and target speed, longitudinal and
+lateral acceleration, and signed cross-track error. Acceleration is measured
+from the velocity change during each physics interval and expressed in the
+vehicle frame at its start. The car and reference line share the same
+red-to-green speed scale. The track overview shows where the car is on the
+lap, and the traction ellipse shows the current lateral and longitudinal
+acceleration against the selected vehicle's limits.
+
+The script prints the output directory. Runs under `runs/play/` are
+Git-ignored. Use `--output-dir` to create a run in a specific location.
 
 ## Controller contract
 

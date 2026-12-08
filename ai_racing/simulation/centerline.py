@@ -1,4 +1,5 @@
 import math
+from fractions import Fraction
 
 import torch
 from tensordict import TensorDict, TensorDictBase
@@ -11,19 +12,28 @@ from .point_mass import PointMass
 
 
 class CenterlineReference:
-    """Spatial reference trajectory at a constant target speed."""
+    """Spatial reference with a constant target speed or a saved speed profile."""
 
     def __init__(
-        self, track: Track, speed: float, *, racing_line: RacingLine | None = None
+        self, track: Track, speed: float | None, *, racing_line: RacingLine | None = None
     ) -> None:
-        if not math.isfinite(speed) or speed <= 0:
+        if speed is None:
+            if racing_line is None or not racing_line.has_speed_profile:
+                raise ValueError("A constant speed or a racing line with a speed profile is required.")
+        elif not math.isfinite(speed) or speed <= 0:
             raise ValueError("Reference speed must be finite and positive.")
         self.track = track
         self.path = track if racing_line is None else racing_line
         self.speed = speed
 
+    @property
+    def nominal_lap_time(self) -> float:
+        if self.speed is None:
+            return self.path.profile_lap_time().item()
+        return self.path.lap_length.item() / self.speed
+
     def sample(self, station: Tensor) -> TensorDict:
-        """Return position, yaw, curvature, speed, and yaw rate at each station."""
+        """Return position, yaw, curvature, speed, yaw rate, and acceleration."""
         position = self.path.sample_center(station)
         tangent = self.path.sample_center(station, derivative=1)
         second = self.path.sample_center(station, derivative=2)
@@ -31,7 +41,12 @@ class CenterlineReference:
         ddx, ddy = second.unbind(dim=-1)
         tangent_norm = torch.linalg.vector_norm(tangent, dim=-1)
         curvature = (dx * ddy - dy * ddx) / tangent_norm.clamp_min(1e-6).pow(3)
-        speed = torch.full_like(curvature, self.speed)
+        if self.speed is None:
+            speed, speed_rate = self.path.sample_speed(station)
+            ax = speed * speed_rate / tangent_norm.clamp_min(1e-6)
+        else:
+            speed = torch.full_like(curvature, self.speed)
+            ax = torch.zeros_like(speed)
         return TensorDict(
             {
                 "position": position,
@@ -39,6 +54,7 @@ class CenterlineReference:
                 "curvature": curvature,
                 "speed": speed,
                 "yaw_rate": speed * curvature,
+                "longitudinal_acceleration": ax,
             },
             batch_size=position.shape[:-1],
             device=position.device,
@@ -59,12 +75,26 @@ class CenterlineReference:
 class CenterlineSimulation:
     """Run independent vehicles that share a model, controller, and reference."""
 
+    DEFAULT_CONTROLLER_DT = 0.1
+
     def __init__(
-        self, vehicle: PointMass, controller: Controller, reference: CenterlineReference
+        self,
+        vehicle: PointMass,
+        controller: Controller,
+        reference: CenterlineReference,
+        *,
+        controller_dt: float = DEFAULT_CONTROLLER_DT,
     ) -> None:
+        if not math.isfinite(controller_dt) or controller_dt <= 0:
+            raise ValueError("controller_dt must be finite and positive.")
         self.vehicle = vehicle
         self.controller = controller
         self.reference = reference
+        self.controller_dt = controller_dt
+        # A shared integer clock keeps coincident ticks aligned over long rollouts.
+        ratio = Fraction(str(vehicle.dt)) / Fraction(str(controller_dt))
+        self._physics_ticks = ratio.numerator
+        self._control_ticks = ratio.denominator
 
     def reset(self, station: Tensor) -> TensorDict:
         """Initialize each vehicle on the reference line at reference speed."""
@@ -84,10 +114,33 @@ class CenterlineSimulation:
         )
 
     def step(self, state: TensorDictBase) -> TensorDict:
-        """Advance one time step, including the reference query for each vehicle."""
+        """Advance by one physics period, updating control at its own ticks."""
+        if self._physics_ticks == self._control_ticks:
+            return self._advance(state, self._control(state))
+
+        phase = state.get_non_tensor("_control_phase", 0)
+        force = state.get("_held_force")
+        remaining = self._physics_ticks
+        while remaining:
+            if phase == 0:
+                force = self._control(state)
+            assert force is not None
+            ticks = min(remaining, self._control_ticks - phase)
+            dt = self.vehicle.dt * (ticks / self._physics_ticks)
+            state = self._advance(state, force, dt=dt)
+            remaining -= ticks
+            phase = (phase + ticks) % self._control_ticks
+
+        return state.set("_held_force", force).set_non_tensor("_control_phase", phase)
+
+    def _control(self, state: TensorDictBase) -> Tensor:
         reference = self.reference.sample(state["station"])
-        observation = state.clone(recurse=False).set("reference", reference)
-        force = self.controller.step(observation)
-        next_state = self.vehicle.step(state, force)
+        observation = state.exclude("_held_force", "_control_phase").set("reference", reference)
+        return self.controller.step(observation)
+
+    def _advance(
+        self, state: TensorDictBase, force: Tensor, *, dt: float | None = None
+    ) -> TensorDict:
+        next_state = self.vehicle.step(state, force, dt=dt)
         station = self.reference.project(next_state["position"], state["station"])
         return next_state.set("station", station)

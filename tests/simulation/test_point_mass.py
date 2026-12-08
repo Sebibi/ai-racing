@@ -4,7 +4,7 @@ import pytest
 import torch
 from tensordict import TensorDict
 
-from ai_racing.simulation import PointMass
+from ai_racing.simulation import PointMass, RealisticPointMass
 
 
 def test_traction_ellipse_preserves_direction_of_combined_forces() -> None:
@@ -15,6 +15,20 @@ def test_traction_ellipse_preserves_direction_of_combined_forces() -> None:
     expected[2] /= math.sqrt(2)
     expected[3, 1] = -2000
     torch.testing.assert_close(applied, expected)
+
+
+def test_realistic_traction_reduces_combined_force_and_keeps_axis_limits() -> None:
+    model = RealisticPointMass(max_fx=1000, max_fy=2000)
+    forces = torch.tensor(
+        [[0, 0], [100, -200], [2000, 0], [0, -4000], [-1000, 2000]], dtype=torch.float64
+    )
+    applied = model.limit_force(forces)
+    expected = forces.new_tensor([[0, 0], [100, -200], [1000, 0], [0, -2000]])
+    torch.testing.assert_close(applied[:4], expected)
+    fx, fy = applied[-1] / forces.new_tensor([model.max_fx, model.max_fy])
+    torch.testing.assert_close(-fx, fy)
+    assert fy < 1 / math.sqrt(2)
+    assert model.traction_utilization(fx, fy).item() == pytest.approx(1)
 
 
 @pytest.mark.parametrize("mass", [500.0, 1000.0])

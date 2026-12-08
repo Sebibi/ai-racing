@@ -17,8 +17,8 @@ class StanleyController(Controller):
     mass: float
     wheelbase: float = 3.4
     cross_track_gain: float = 1.5
-    speed_gain: float = 2.0
-    soft_speed: float = 2.0
+    speed_gain: float = 20.0
+    soft_speed: float = 2.5
 
     def __post_init__(self) -> None:
         for name, value in asdict(self).items():
@@ -38,7 +38,8 @@ class StanleyController(Controller):
         )
         steering_correction = (heading_error + cross_track_correction).clamp(-0.5, 0.5)
         commanded_curvature = reference["curvature"] + steering_correction.tan() / self.wheelbase
-        fx = self.mass * self.speed_gain * (reference["speed"] - speed)
+        ax = reference.get("longitudinal_acceleration", 0.0)
+        fx = self.mass * (ax + self.speed_gain * (reference["speed"] - speed))
         fy = self.mass * speed.square() * commanded_curvature
         return torch.stack((fx, fy), dim=-1)
 

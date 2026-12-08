@@ -27,6 +27,11 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, help="Duration in seconds. Defaults to one nominal lap.")
     parser.add_argument("--batch-size", type=int, default=1, help="Number of independent vehicles.")
     parser.add_argument("--device", default="cpu", help="PyTorch rollout device.")
+    parser.add_argument("--physics-dt", type=float, default=defaults.dt, help="Physics step in seconds.")
+    parser.add_argument(
+        "--controller-dt", type=float, default=CenterlineSimulation.DEFAULT_CONTROLLER_DT,
+        help="Controller update period in seconds.",
+    )
     parser.add_argument("--mass", type=float, default=defaults.mass, help="Vehicle mass in kg.")
     parser.add_argument("--max-fx", type=float, default=defaults.max_fx, help="Longitudinal force limit in N.")
     parser.add_argument("--max-fy", type=float, default=defaults.max_fy, help="Lateral force limit in N.")
@@ -43,11 +48,13 @@ def main() -> int:
     track = presets[args.track]() if args.track in presets else load_csv(args.track)
     track.to(device=args.device, dtype=torch.float32)
     try:
-        vehicle = PointMass(mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy)
+        vehicle = PointMass(mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy, dt=args.physics_dt)
         reference = CenterlineReference(track, args.speed)
+        simulation = CenterlineSimulation(
+            vehicle, StanleyController(mass=vehicle.mass), reference, controller_dt=args.controller_dt
+        )
     except ValueError as exc:
         parser.error(str(exc))
-    simulation = CenterlineSimulation(vehicle, StanleyController(mass=vehicle.mass), reference)
 
     length = track.lap_length
     duration = length.item() / reference.speed if args.seconds is None else args.seconds

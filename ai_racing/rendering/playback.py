@@ -1,5 +1,6 @@
 """Offscreen PyQtGraph plots and video for a recorded rollout."""
 
+from collections.abc import Iterable, Iterator
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -7,41 +8,27 @@ from tempfile import TemporaryFile
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtGui
+from tqdm import tqdm
 
 from ai_racing.simulation.rollout import Rollout
 from ai_racing.tracks import Track
 
-from .track import plot_track
-
-_REFERENCE = "#f4c56b"
-_DRIVEN = "#38bdf8"
+from .playback_scene import BACKGROUND, DRIVEN, PlaybackScene, add_circuit, add_telemetry_plots
+from .timeline import DEFAULT_CAMERA_WIDTH_M, PlaybackTimeline
 
 
 def save_plots(path: Path, track: Track, line: np.ndarray, rollout: Rollout) -> None:
     window = pg.GraphicsLayoutWidget()
-    window.resize(1260, 780)
-    diagram = window.addPlot(row=0, col=0, rowspan=2, title="Driven path and reference")
-    plot_track(diagram, track, samples=2048)
+    window.setBackground(BACKGROUND)
+    window.resize(1400, 820)
+    window.ci.layout.setColumnStretchFactor(0, 3)
+    window.ci.layout.setColumnStretchFactor(1, 2)
+    diagram = window.addPlot(row=0, col=0, rowspan=3, title="Driven path and reference")
     diagram.addLegend()
-    diagram.plot(*line.T, pen=pg.mkPen(_REFERENCE, width=2), name="Reference")
-    diagram.plot(*rollout.position.T, pen=pg.mkPen(_DRIVEN, width=2), name="Vehicle")
-
-    speed = window.addPlot(row=0, col=1, title="Speed")
-    speed.setLabel("left", "Speed", units="m/s")
-    speed.addLegend()
-    speed.plot(rollout.time, rollout.speed, pen=pg.mkPen(_DRIVEN, width=2), name="Vehicle")
-    speed.plot(
-        rollout.time, np.full(rollout.time.shape, rollout.target_speed),
-        pen=pg.mkPen(_REFERENCE, width=2), name="Target",
-    )
-    speed.setYRange(
-        min(float(rollout.speed.min()), rollout.target_speed - 0.5),
-        max(float(rollout.speed.max()), rollout.target_speed + 0.5),
-    )
-    error = window.addPlot(row=1, col=1, title="Cross-track error")
-    error.setLabel("left", "Offset", units="m")
-    error.setLabel("bottom", "Time", units="s")
-    error.plot(rollout.time, rollout.cross_track_error, pen=pg.mkPen(_DRIVEN, width=2))
+    add_circuit(diagram, track, line)
+    diagram.plot(*rollout.position.T, pen=pg.mkPen(DRIVEN, width=2), name="Driven path")
+    _, _, time_plot = add_telemetry_plots(window, rollout, row=0, col=1)
+    time_plot.setXRange(rollout.time[0], rollout.time[-1], padding=0)
     window.show()
     pg.mkQApp().processEvents()
     try:
@@ -57,36 +44,56 @@ def save_video(
     line: np.ndarray,
     rollout: Rollout,
     *,
+    reference_speed: np.ndarray,
+    acceleration_limits: tuple[float, float],
     ffmpeg: str,
     fps: int,
     playback_rate: float,
+    camera_width: float = DEFAULT_CAMERA_WIDTH_M,
+    acceleration_envelope: np.ndarray | None = None,
 ) -> None:
-    window = pg.GraphicsLayoutWidget()
-    width, height = 960, 720
-    window.resize(width, height)
-    status = window.addLabel("")
-    window.nextRow()
-    plot = window.addPlot()
-    plot_track(plot, track, samples=2048)
-    plot.plot(*line.T, pen=pg.mkPen(_REFERENCE, width=2))
-    trail = plot.plot(pen=pg.mkPen(_DRIVEN, width=3))
-    car = pg.ScatterPlotItem(size=13, brush=pg.mkBrush(_DRIVEN), pen=pg.mkPen("w"))
-    plot.addItem(car, ignoreBounds=True)
-    window.show()
-    app = pg.mkQApp()
-    app.processEvents()
-    plot.disableAutoRange()
+    timeline = PlaybackTimeline.from_rollout(
+        rollout, fps=fps, playback_rate=playback_rate, camera_width=camera_width
+    )
+    scene = PlaybackScene(
+        track, line, rollout, timeline, reference_speed=reference_speed,
+        acceleration_limits=acceleration_limits, camera_width=camera_width, playback_rate=playback_rate,
+        acceleration_envelope=acceleration_envelope,
+    )
+    scene.window.show()
+    pg.mkQApp().processEvents()
+    try:
+        _encode_mp4(
+            path, _render_frames(scene, len(timeline.time)), ffmpeg=ffmpeg, fps=fps,
+            width=scene.window.width(), height=scene.window.height(),
+        )
+    finally:
+        scene.window.close()
 
-    frame = QtGui.QImage(width, height, QtGui.QImage.Format.Format_RGB888)
-    simulation_step = playback_rate / fps
-    times = np.arange(0, rollout.time[-1], simulation_step)
-    indices = np.searchsorted(rollout.time, np.append(times, rollout.time[-1]))
+
+def _render_frames(scene: PlaybackScene, count: int) -> Iterator[memoryview]:
+    window = scene.window
+    frame = QtGui.QImage(window.width(), window.height(), QtGui.QImage.Format.Format_RGB888)
+    for index in tqdm(range(count), colour="green", desc="Rendering", unit="frame", ncols=80):
+        scene.seek(index)
+        painter = QtGui.QPainter(frame)
+        try:
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            window.render(painter)
+        finally:
+            painter.end()
+        yield frame.bits()
+
+
+def _encode_mp4(
+    path: Path, frames: Iterable[memoryview], *, ffmpeg: str, fps: int, width: int, height: int
+) -> None:
     partial = path.with_suffix(".partial.mp4")
     command = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "rawvideo",
         "-pixel_format", "rgb24", "-video_size", f"{width}x{height}",
         "-framerate", str(fps), "-i", "pipe:0", "-an", "-c:v", "libx264",
-        "-preset", "fast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(partial),
+        "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(partial),
     ]
     try:
         with TemporaryFile() as errors:
@@ -94,22 +101,8 @@ def save_video(
             with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors) as encoder:
                 assert encoder.stdin is not None
                 try:
-                    for index in indices:
-                        t = rollout.time[index]
-                        tail = np.searchsorted(rollout.time, t - 8)
-                        trail.setData(*rollout.position[tail:index + 1].T)
-                        car.setData(rollout.position[index:index + 1, 0], rollout.position[index:index + 1, 1])
-                        status.setText(
-                            f"{t:.1f} s &nbsp; · &nbsp; {rollout.speed[index] * 3.6:.1f} km/h"
-                            f" &nbsp; · &nbsp; Offset {rollout.cross_track_error[index]:+.2f} m"
-                            f" &nbsp; · &nbsp; {playback_rate:g}× playback"
-                        )
-                        painter = QtGui.QPainter(frame)
-                        try:
-                            window.render(painter)
-                        finally:
-                            painter.end()
-                        encoder.stdin.write(frame.bits())
+                    for frame in frames:
+                        encoder.stdin.write(frame)
                     encoder.stdin.close()
                 except BrokenPipeError as exc:
                     pipe_error = exc
@@ -118,5 +111,4 @@ def save_video(
                 raise RuntimeError(f"FFmpeg video encoding failed\n{errors.read().decode(errors='replace')}")
         partial.replace(path)
     finally:
-        window.close()
         partial.unlink(missing_ok=True)
