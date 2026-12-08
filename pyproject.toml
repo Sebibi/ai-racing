@@ -1,0 +1,25 @@
+[project]
+name = "ai-racing"
+version = "0.1.0"
+description = "Simulation and controller experiments for autonomous racing"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "casadi>=3.8.2",
+    "gymnasium>=1.4.0",
+    "numpy>=2.5.4",
+    "pyqtgraph>=0.14.0",
+    "pyside6>=6.12.1",
+    "pytest>=9.2.0",
+    "scipy>=1.18.1",
+    "tensordict>=0.15.6",
+    "torch>=2.15.0",
+    "torchrl>=0.15.0",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"

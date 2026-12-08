@@ -1,0 +1,121 @@
+# AI Racing
+
+A research project for comparing classical and learned autonomous racing controllers.
+
+## Getting started
+
+From the repository root, use Python 3.13 and uv.
+
+```sh
+uv sync --locked
+uv run --locked python main.py
+uv run --locked python -m unittest discover -s tests -t .
+```
+
+The entry point logs the PyTorch and TorchRL versions and CUDA availability. The
+current lockfile selects CPU PyTorch. GPU training will require selecting a CUDA
+build compatible with the training machine.
+
+## Repository layout
+
+| Path | Responsibility |
+| --- | --- |
+| `ai_racing/controllers/` | Shared controller interface and future Stanley/PID, MPC, PPO, SAC, imitation learning, and flow matching implementations. |
+| `ai_racing/tracks/` | Shared circuit geometry, loading, and validation. |
+| `ai_racing/simulation/` | Batched PyTorch simulation and vehicle dynamics. Start with a point mass and a circular acceleration limit, then extend the traction envelope and add a bicycle model as needed. |
+| `ai_racing/planning/` | Full-lap racing-line optimization with CasADi. |
+| `ai_racing/rendering/` | PyQtGraph live visualization and video export from recorded rollouts. |
+| `ai_racing/experiments/` | Training and evaluation entry points and Weights & Biases tracking. |
+| `tests/` | `unittest` tests organized by the corresponding `ai_racing/` package and module. |
+
+For example, tests for `ai_racing/tracks/csv.py` live in
+`tests/tracks/test_csv.py`. To run just the track suite from the repository root,
+use `uv run --locked python -m unittest discover -s tests/tracks -t .`.
+
+## Track handling
+
+The centerline and both boundaries use periodic cubic splines in world XY
+meters. All three share a lap station that approximates distance along the
+centerline. Sample order defines the direction of travel, and the first sample
+defines the start/finish segment from the left boundary to the right boundary.
+
+`circle()`, `oval()`, and `rounded_rectangle()` default to roughly 4.3 km
+laps with a nominal width of 12 m, comparable in scale to the bundled F1
+circuits. Pass dimensions in meters to build a custom track.
+
+```python
+import torch
+
+from ai_racing.tracks import circle, load_csv, oval, rounded_rectangle
+
+track = rounded_rectangle()
+device = "cuda" if torch.cuda.is_available() else "cpu"
+track.to(device=device, dtype=torch.float32)
+progress = torch.zeros(1024, 1, device=device, dtype=torch.float32)
+lookahead = torch.arange(16, device=device, dtype=torch.float32)
+stations = progress + lookahead
+section = track.sample(stations)  # each curve has shape (1024, 16, 2)
+center_derivative = track.sample(stations, derivative=1).center
+start_finish = track.start_finish_line  # two endpoints
+```
+
+Spline fitting runs once on CPU. Sampling and derivatives use batched PyTorch
+operations on the track's device. Stations can extend before or after a lap
+and wrap automatically. `sample_start_finish(fraction)` evaluates the linear
+start/finish spline from left at zero to right at one.
+
+### Import a circuit
+
+`load_csv("circuit.csv")` accepts either of these headers, with all coordinates
+and widths in meters.
+
+```csv
+center_x,center_y,left_x,left_y,right_x,right_y
+```
+
+```csv
+center_x,center_y,left_width,right_width
+```
+
+Use one row per cross-section, ordered in the direction of travel. Left and
+right are relative to that direction. Width columns give the positive
+distance from the centerline to each boundary. The loader closes the loop
+automatically and accepts an optional final row identical to the first.
+
+Interlagos (São Paulo) and the Red Bull Ring (Spielberg) are included as
+original TUMFTM CSVs. The loader accepts their `x_m,y_m,w_tr_right_m,w_tr_left_m`
+header, including its leading `#`. [Data sources and license](data/tracks/README.md)
+
+```python
+from ai_racing.tracks import load_csv
+
+interlagos = load_csv("data/tracks/sao_paulo.csv")
+red_bull_ring = load_csv("data/tracks/spielberg.csv")
+```
+
+### Plot a circuit
+
+```python
+import pyqtgraph as pg
+
+from ai_racing.rendering.track import plot_track
+from ai_racing.tracks import oval
+
+app = pg.mkQApp()
+window = pg.PlotWidget()
+plot_track(window.getPlotItem(), oval())
+window.show()
+app.exec()
+```
+
+## Controller contract
+
+`Controller.step` takes a TensorDict of named observations and returns an action
+tensor on the rollout device, preserving the leading environment batch
+dimensions. `reset()` clears per-episode state for the whole batch.
+`reset(mask)` clears it for the selected environments. `save(path)` and
+`load(path)` persist and restore controller parameters.
+
+Training belongs in experiment entry points so online and offline methods can
+accept the inputs they need. Use `logging.getLogger(__name__)` in modules and
+call `configure_logging()` from entry points.
