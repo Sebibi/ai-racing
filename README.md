@@ -305,7 +305,8 @@ Use `--device cuda` with a CUDA-enabled PyTorch build. `--physics-dt` and
 
 Use `--racing-line runs/planning/spielberg_latest` or `train.racing_line` to
 sample episode starts from the saved plan. Cars start at the sampled position
-and heading at the planned speed minus 10 m/s, with a minimum speed of zero.
+and heading. Use `--reset-speed-reduction 10` or `train.reset_speed_reduction`
+to subtract 10 m/s from the planned speed, with a minimum speed of zero.
 Without a plan, cars start at random points on the centerline at `--start-speed`.
 The sampled centerline station becomes the start of the new episode. Cars learn
 from signed forward progress, a lap completion bonus, and penalties for lateral

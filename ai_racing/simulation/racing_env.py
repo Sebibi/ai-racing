@@ -22,7 +22,7 @@ class RacingEnv(EnvBase):
     def __init__(
         self, track: Track, vehicle: PointMass, *, num_envs: int, controller_dt: float,
         start_speed: float, episode_seconds: float, command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
-        reset_samples: Tensor | None = None,
+        reset_samples: Tensor | None = None, reset_speed_reduction: float = RESET_SPEED_REDUCTION,
     ) -> None:
         if num_envs < 1:
             raise ValueError("num_envs must be positive.")
@@ -31,6 +31,8 @@ class RacingEnv(EnvBase):
                 raise ValueError(f"{name} must be finite and positive.")
         if not math.isfinite(command_smoothing) or command_smoothing < 0:
             raise ValueError("command_smoothing must be finite and nonnegative.")
+        if not math.isfinite(reset_speed_reduction) or reset_speed_reduction < 0:
+            raise ValueError("reset_speed_reduction must be finite and nonnegative.")
 
         length = track.lap_length
         batch_size = torch.Size([num_envs])
@@ -54,7 +56,7 @@ class RacingEnv(EnvBase):
             if not torch.isfinite(reset_samples).all() or (reset_samples[:, 2] < 0).any():
                 raise ValueError("Reference lap reset samples must be finite with nonnegative speeds.")
             position, speed, station, yaw = reset_samples.split((2, 1, 1, 1), dim=-1)
-            speed = (speed - self.RESET_SPEED_REDUCTION).clamp_min(0)
+            speed = (speed - reset_speed_reduction).clamp_min(0)
             velocity = speed * torch.cat((yaw.cos(), yaw.sin()), dim=-1)
             reset_states = torch.cat((position, velocity, station.remainder(length), yaw), dim=-1)
         self.register_buffer("_reset_states", reset_states)

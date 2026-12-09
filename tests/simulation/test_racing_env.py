@@ -48,7 +48,7 @@ def test_resets_sample_reference_lap_with_reduced_speed() -> None:
     samples = torch.column_stack((position, torch.tensor([32.0, 7.0]), stations, yaw))
     env = RacingEnv(
         track, PointMass(), num_envs=8, controller_dt=0.1, start_speed=18, episode_seconds=0.1,
-        reset_samples=samples,
+        reset_samples=samples, reset_speed_reduction=10,
     )
     env.set_seed(42)
     state = env.reset()
@@ -56,11 +56,11 @@ def test_resets_sample_reference_lap_with_reduced_speed() -> None:
     transition, next_state = env.step_and_maybe_reset(state)
 
     assert transition["next", "truncated"].all()
+    heading = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
+    velocity = heading * torch.tensor([[22.0], [0.0]])
     for reset in (state, next_state):
-        rows = torch.searchsorted(stations, reset["station"])
+        rows = torch.searchsorted(stations, reset["station"].contiguous())
         assert rows.unique().tolist() == [0, 1]
-        heading = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
-        velocity = heading * torch.tensor([[22.0], [0.0]])
         torch.testing.assert_close(reset["position"], position[rows])
         torch.testing.assert_close(reset["yaw"], yaw[rows])
         torch.testing.assert_close(reset["velocity"], velocity[rows])

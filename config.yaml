@@ -22,6 +22,7 @@ train:
   controller_dt: 0.1
   start_speed: 18.0
   racing_line: null  # Set to a saved plan, such as runs/planning/spielberg_latest.
+  reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
 
   command_smoothing: 0.05
 

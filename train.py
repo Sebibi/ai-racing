@@ -36,6 +36,7 @@ def main() -> int:
         "max_fx": vehicle_defaults.max_fx, "max_fy": vehicle_defaults.max_fy, "physics_dt": vehicle_defaults.dt,
         "controller_dt": CenterlineSimulation.DEFAULT_CONTROLLER_DT, "start_speed": 18.0, "episode_seconds": 300.0,
         "command_smoothing": RacingEnv.DEFAULT_COMMAND_SMOOTHING, "num_envs": 64, "hidden_size": 64,
+        "reset_speed_reduction": RacingEnv.RESET_SPEED_REDUCTION,
         **training_defaults,
     }
     parser.add_argument("--track", help="Preset, bundled circuit, or track CSV.")
@@ -51,6 +52,7 @@ def main() -> int:
     parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
     parser.add_argument("--start-speed", type=float, help="Speed for random centerline starts in m/s.")
     parser.add_argument("--racing-line", type=Path, help="Saved plan directory or racing_line.csv for episode starts.")
+    parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
     parser.add_argument("--episode-seconds", type=float, help="Time limit per episode in seconds.")
     parser.add_argument(
         "--command-smoothing", type=float,
@@ -131,6 +133,7 @@ def main() -> int:
             track, vehicle, num_envs=args.num_envs, controller_dt=args.controller_dt,
             start_speed=args.start_speed, episode_seconds=args.episode_seconds,
             command_smoothing=args.command_smoothing, reset_samples=reset_samples,
+            reset_speed_reduction=args.reset_speed_reduction,
         )
         env.set_seed(args.seed)
         track_path = Path(args.track)

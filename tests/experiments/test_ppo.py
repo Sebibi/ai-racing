@@ -48,7 +48,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     (plan_dir / "summary.json").write_text(json.dumps({"format": PLAN_FORMAT, "track": "oval"}), encoding="utf-8")
     config = tmp_path / "config.yaml"
     config.write_text(
-        "shared:\n  mass: 900\ntrain:\n  racing_line: plan\n  hidden_size: 8\n  command_smoothing: 0.2\n",
+        "shared:\n  mass: 900\ntrain:\n  racing_line: plan\n  reset_speed_reduction: 10\n"
+        "  hidden_size: 8\n  command_smoothing: 0.2\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
@@ -90,6 +91,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["updates"] == 1
     assert train_settings["hidden_size"] == 8
     assert train_settings["racing_line"] == str(plan_csv)
+    assert train_settings["reset_speed_reduction"] == 10
 
     controller = PPOController(track, 12000, 24000)
     saved = read_ppo_checkpoint(latest)
@@ -100,6 +102,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert saved["configuration"]["num_mini_batches"] == 2
     assert saved["configuration"]["command_smoothing"] == 0.2
     assert saved["configuration"]["racing_line"] == str(plan_csv)
+    assert saved["configuration"]["reset_speed_reduction"] == 10
     assert any(not torch.equal(param, saved["actor"][key]) for key, param in initial_weights.items())
     controller.load(latest)
     assert controller.hidden_size == 8
