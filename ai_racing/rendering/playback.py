@@ -46,12 +46,15 @@ def save_plots(
         lap_label = f"0 completed laps · {rollout.time[-1]:.2f} s elapsed"
     window.addLabel(lap_label, row=0, col=0, colspan=2, color="#e0e9f4", size="14pt")
 
-    diagram = window.addPlot(row=1, col=0, rowspan=2, title="Driven path and reference")
+    views = window.addLayout(row=1, col=0, rowspan=3)
+    views.layout.setRowStretchFactor(0, 3)
+    views.layout.setRowStretchFactor(1, 2)
+    diagram = views.addPlot(row=0, col=0, title="Driven path and reference")
     legend = diagram.addLegend()
     center, _ = add_circuit(diagram, track, line)
     legend.addItem(center, "Track centerline")
     diagram.plot(*rollout.position.T, pen=pg.mkPen(DRIVEN, width=2), name="Driven path")
-    traction = window.addPlot(row=3, col=0, title="Traction envelope")
+    traction = views.addPlot(row=1, col=0, title="Traction envelope")
     traction.addLegend(offset=(8, 8), labelTextSize="8pt")
     add_traction_envelope(traction, acceleration_limits, rollout.acceleration, acceleration_envelope)
     ax, ay = rollout.acceleration.T

@@ -45,20 +45,20 @@ train:
 
 play:
   # Stanley
-  controller: stanley
-  checkpoint: null
-  reference: opt
-  racing_line: runs/planning/spielberg_latest
-  physics_dt: 0.02
-  controller_dt: 0.02
-
-  # # PPO uses centerline progress. Use reference: opt to show a racing line in the plots.
-  # controller: ppo
+  # controller: stanley
   # checkpoint: null
   # reference: opt
   # racing_line: runs/planning/spielberg_latest
-  # physics_dt: 0.1
-  # controller_dt: 0.1
+  # physics_dt: 0.02
+  # controller_dt: 0.02
+
+  # # PPO uses centerline progress. Use reference: opt to show a racing line in the plots.
+  controller: ppo
+  checkpoint: null
+  reference: opt
+  racing_line: runs/planning/spielberg_latest
+  physics_dt: 0.1
+  controller_dt: 0.1
 
   
   num_laps: 1
