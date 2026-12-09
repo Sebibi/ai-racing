@@ -392,6 +392,22 @@ runs read `WANDB_API_KEY` from the repository's ignored `.env` file when the
 key isn't already set in the environment. Use `--wandb-mode disabled` for a local test.
 Use `train.py --help` to see the available rollout and optimizer settings.
 
+PPO also logs post-`tanh` policy standard deviation and sample counts by track
+phase. The planner saves `track_phases.csv` with each lap. Its plots color the
+corner phases and mark where planned braking begins. The braking window starts
+20% of the planned zone's length earlier, capped at 50 m. Set
+`--braking-lead-percent` and `--max-braking-lead-m` to tune it. The braking
+label can overlap a straight or corner phase, including during trail braking.
+`--phase-plan` selects the plan used for these diagnostics. It defaults to the
+episode reset plan or the latest plan for the selected track. Without a plan,
+PPO uses the track geometry for the corner phases. Training saves a copy of the
+phase labels with its checkpoint. To label an existing plan and refresh its
+plots, run:
+
+```sh
+uv run --locked python plan.py --phases-from runs/planning/spielberg_latest --view
+```
+
 PPO adapts the learning rate before each minibatch update using the KL
 divergence from the rollout policy to the current policy. The default target
 is `--desired-kl 0.01`. Set `--desired-kl 0` for a fixed learning rate.

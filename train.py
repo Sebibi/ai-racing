@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -16,11 +17,12 @@ from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import DEFAULT_LONGITUDINAL_GAIN, LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
 from ai_racing.experiments.ppo import PPOTraining, train_ppo
 from ai_racing.logging import configure_logging
-from ai_racing.planning.artifacts import plan_csv_path, read_plan_reset_samples, read_plan_summary
+from ai_racing.planning.artifacts import PLAN_CSV, plan_csv_path, read_plan_reset_samples, read_plan_summary
+from ai_racing.planning.track_phases import TRACK_PHASES, TrackPhases, build_track_phases, track_phases_path
 from ai_racing.simulation import CenterlineSimulation, PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 from ai_racing.simulation.racing_env import RacingEnv
-from ai_racing.tracks.catalog import load_track
+from ai_racing.tracks.catalog import load_track, track_csv_path
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +76,7 @@ def _train_ppo() -> int:
     parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
     parser.add_argument("--start-speed", type=float, help="Speed for random centerline starts in m/s.")
     parser.add_argument("--racing-line", type=Path, help="Saved plan directory or racing_line.csv for episode starts.")
+    parser.add_argument("--phase-plan", type=Path, help="Saved plan for phase diagnostics. Defaults to the reset plan or the track's latest plan.")
     parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
     parser.add_argument("--episode-seconds", type=float, help="Time limit per episode in seconds.")
     parser.add_argument(
@@ -168,7 +171,20 @@ def _train_ppo() -> int:
             torch.set_num_threads(args.cpu_threads)
         torch.manual_seed(args.seed)
 
-        track = load_track(args.track).to(device=device, dtype=torch.float32)
+        track = load_track(args.track)
+        if args.phase_plan is None and args.track == saved_settings.get("track") and saved_settings.get("phase_plan"):
+            saved_phase_plan = Path(saved_settings["phase_plan"])
+            if saved_phase_plan.is_file():
+                args.phase_plan = saved_phase_plan
+        args.phase_plan = _resolve_phase_plan(args.track, args.phase_plan, args.racing_line)
+        phase_path = track_phases_path(args.phase_plan) if args.phase_plan is not None else None
+        if phase_path is not None and phase_path.is_file():
+            phases = TrackPhases.load(phase_path)
+            if not math.isclose(phases.edges[-1], track.lap_length.item(), rel_tol=1e-6, abs_tol=1e-3):
+                raise ValueError(f"Track phases in {phase_path} have a different lap length from {args.track}.")
+        else:
+            phases = build_track_phases(track, args.phase_plan)
+        track = track.to(device=device, dtype=torch.float32)
         vehicle = POINT_MASS_MODELS[args.vehicle](
             mass=args.mass, max_fx=args.max_fx, min_fx=args.min_fx, max_fy=args.max_fy, dt=args.physics_dt,
         )
@@ -193,6 +209,7 @@ def _train_ppo() -> int:
             },
             "track": str(track_path.resolve()) if track_path.is_file() else args.track,
             "racing_line": str(args.racing_line) if args.racing_line is not None else None,
+            "phase_plan": str(args.phase_plan) if args.phase_plan is not None else None,
             "resume": saved is not None,
             "checkpoint": str(resume_path.expanduser().resolve()) if resume_path is not None else None,
             "frames_per_batch": frames_per_batch,
@@ -212,6 +229,7 @@ def _train_ppo() -> int:
         else:
             output = args.output_dir
             output.mkdir(parents=True)
+        phases.save(output / TRACK_PHASES)
         save_run_config(output, "train", args, checkpoint=configuration["checkpoint"])
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
@@ -231,7 +249,7 @@ def _train_ppo() -> int:
     ) as run:
         training = train_ppo(
             controller, env, settings, lambda metrics, frames: run.log(metrics, step=frames), resume=resume_state,
-            evaluation_env=evaluation_env,
+            evaluation_env=evaluation_env, track_phases=phases,
         )
     checkpoint = output / "policy.pt"
     controller.save(checkpoint, training=training)
@@ -243,6 +261,26 @@ def _train_ppo() -> int:
     logger.info("Updated the PPO playback checkpoint at %s", LATEST_PPO_CHECKPOINT)
     print(checkpoint.resolve())
     return 0
+
+
+def _resolve_phase_plan(track: str, explicit: Path | None, reset_plan: Path | None) -> Path | None:
+    if explicit is not None:
+        path = plan_csv_path(explicit.expanduser()).resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"Expected a saved phase plan at {path}.")
+    elif reset_plan is not None:
+        path = reset_plan
+    else:
+        path = PPO_RUNS.parents[1] / "planning" / f"{Path(track).stem}_latest" / PLAN_CSV
+        if not path.is_file():
+            return None
+
+    summary = read_plan_summary(path)
+    if summary is not None and track_csv_path(summary["track"]).resolve() != track_csv_path(track).resolve():
+        if explicit is not None:
+            raise ValueError(f"Phase plan {path} is for {summary['track']}, not {track}.")
+        return None
+    return path
 
 
 if __name__ == "__main__":

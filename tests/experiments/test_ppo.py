@@ -17,6 +17,7 @@ from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import read_ppo_checkpoint
 from ai_racing.experiments.ppo import _adapt_learning_rate, _evaluate_policy
 from ai_racing.planning.artifacts import PLAN_FORMAT
+from ai_racing.planning.track_phases import PHASE_NAMES, TRACK_PHASES, TrackPhases
 from ai_racing.simulation import CenterlineReference, PointMass
 from ai_racing.simulation.racing_env import RacingEnv
 from ai_racing.tracks import circle, oval
@@ -162,6 +163,11 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         writer.writerow(("x_m", "y_m", "speed_mps", "track_station_m", "yaw_rad"))
         writer.writerows(plan_samples.tolist())
     (plan_dir / "summary.json").write_text(json.dumps({"format": PLAN_FORMAT, "track": "oval"}), encoding="utf-8")
+    phase_file = plan_dir / TRACK_PHASES
+    phases = TrackPhases(
+        np.linspace(0, track.lap_length.item(), 5), np.arange(4), np.array([True, False, True, False]),
+    )
+    phases.save(phase_file)
     config = tmp_path / "config.yaml"
     config.write_text(
         "shared:\n  mass: 900\n  min_fx: -18000\ntrain:\n  racing_line: plan\n  reset_speed_reduction: 10\n"
@@ -181,7 +187,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     train_ppo = train.train_ppo
     loss_forward = ClipPPOLoss.forward
 
-    def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None, evaluation_env=None):
+    def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None, evaluation_env=None, track_phases=None):
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
         torch.testing.assert_close(env.reset()["speed_mps"], torch.full((2,), 22.0))
         assert controller.longitudinal_gain == env.longitudinal_gain
@@ -200,10 +206,23 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             assert metrics["ppo/mean_policy_std_lateral"] == pytest.approx(lateral)
             actions = (batch["loc"].double()[..., None] + batch["scale"].double()[..., None] * normal_grid).tanh()
             means = (actions * normal_weights).sum(dim=-1, keepdim=True)
-            std = ((actions - means).square() * normal_weights).sum(dim=-1).sqrt().mean(dim=0)
+            sample_std = ((actions - means).square() * normal_weights).sum(dim=-1).sqrt()
+            std = sample_std.mean(dim=0)
             assert metrics["ppo/mean_policy_std_post_tanh"] == pytest.approx(std.mean().item(), abs=1e-6)
             assert metrics["ppo/mean_policy_std_post_tanh_longitudinal"] == pytest.approx(std[0].item(), abs=1e-6)
             assert metrics["ppo/mean_policy_std_post_tanh_lateral"] == pytest.approx(std[1].item(), abs=1e-6)
+            stations = batch["station"].remainder(env.lap_length).numpy()
+            segments = np.searchsorted(phases.edges[1:-1], stations, side="right")
+            masks = [phases.phase_ids[segments] == index for index in range(4)] + [phases.braking[segments]]
+            for phase, mask in zip((*PHASE_NAMES, "braking"), masks, strict=True):
+                prefix = f"phase/{phase}"
+                assert metrics[f"{prefix}/samples"] == mask.sum()
+                if mask.any():
+                    longitudinal_std, lateral_std = sample_std[mask].mean(dim=0).tolist()
+                    assert metrics[f"{prefix}/mean_policy_std_post_tanh_longitudinal"] == pytest.approx(longitudinal_std)
+                    assert metrics[f"{prefix}/mean_policy_std_post_tanh_lateral"] == pytest.approx(lateral_std)
+                else:
+                    assert f"{prefix}/mean_policy_std_post_tanh" not in metrics
             targets = batch["value_target"]
             residuals = targets - batch["state_value"]
             expected_variance = 1 - residuals.var(correction=0) / targets.var(correction=0)
@@ -229,7 +248,10 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
 
         with monkeypatch.context() as loss_patch:
             loss_patch.setattr(ClipPPOLoss, "forward", inspect_loss)
-            return train_ppo(controller, env, settings, capture_metrics, resume=resume, evaluation_env=evaluation_env)
+            return train_ppo(
+                controller, env, settings, capture_metrics, resume=resume,
+                evaluation_env=evaluation_env, track_phases=track_phases,
+            )
 
     monkeypatch.setattr(train, "train_ppo", capture_initial_weights)
     monkeypatch.setattr(sys, "argv", [
@@ -251,6 +273,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     train_output = tmp_path / "train"
     assert latest.read_bytes() == (train_output / "policy.pt").read_bytes()
     assert (train_output / "config.yaml").read_bytes() == config.read_bytes()
+    assert (train_output / TRACK_PHASES).read_bytes() == phase_file.read_bytes()
     train_settings = yaml.safe_load((train_output / "resolved_config.yaml").read_text(encoding="utf-8"))["train"]
     assert train_settings["mass"] == 750
     assert train_settings["min_fx"] == -18000
@@ -258,6 +281,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["hidden_size"] == 8
     assert train_settings["device"] == "cpu"
     assert train_settings["racing_line"] == str(plan_csv)
+    assert train_settings["phase_plan"] == str(plan_csv)
     assert train_settings["reset_speed_reduction"] == 10
     assert train_settings["longitudinal_gain"] == 1.15
     ppo_settings = {

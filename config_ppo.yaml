@@ -8,6 +8,8 @@ shared:
 
 plan:
   mesh_step: 6.0
+  braking_lead_percent: 20.0  # Lead-in scaled to each planned braking zone's length.
+  max_braking_lead_m: 50.0
   margin: 0.5
   max_speed: null
   control_smoothing: 0.05
@@ -23,6 +25,7 @@ train:
   controller_dt: 0.1
   start_speed: 18.0
   racing_line: null  # Set to a saved plan, such as runs/planning/spielberg_latest.
+  phase_plan: null  # Defaults to the reset plan or the latest plan for this track.
   reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
 
   longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.

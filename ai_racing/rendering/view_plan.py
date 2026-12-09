@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 from ai_racing.planning.artifacts import plan_csv_path, read_plan_summary
+from ai_racing.planning.track_phases import PHASE_NAMES, TrackPhases, track_phases_path
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 
 
@@ -22,6 +23,8 @@ def main() -> int:
         if summary is None:
             raise ValueError("Expected a saved plan with its summary.json.")
         data = np.genfromtxt(csv_path, delimiter=",", names=True, ndmin=1)
+        phase_path = track_phases_path(csv_path)
+        phases = TrackPhases.load(phase_path) if phase_path.is_file() else None
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
@@ -42,7 +45,7 @@ def main() -> int:
     path.setAspectLocked()
     path.setLabel("bottom", "x", units="m")
     path.setLabel("left", "y", units="m")
-    path.addLegend()
+    path.addLegend(offset=(-12, 5))
     for boundary in ("left", "right"):
         path.plot(
             _closed(data[f"{boundary}_x_m"]), _closed(data[f"{boundary}_y_m"]),
@@ -52,10 +55,11 @@ def main() -> int:
         _closed(data["center_x_m"]), _closed(data["center_y_m"]),
         pen=pg.mkPen("#7f8c9b", style=QtCore.Qt.PenStyle.DashLine), name="Centerline",
     )
-    path.plot(
-        _closed(data["x_m"]), _closed(data["y_m"]),
-        pen=pg.mkPen("#38bdf8", width=2), name="Optimized line",
-    )
+    if phases is None:
+        path.plot(
+            _closed(data["x_m"]), _closed(data["y_m"]),
+            pen=pg.mkPen("#38bdf8", width=2), name="Optimized line",
+        )
     path.plot(
         [data["left_x_m"][0], data["right_x_m"][0]],
         [data["left_y_m"][0], data["right_y_m"][0]],
@@ -87,6 +91,8 @@ def main() -> int:
     speed.setLabel("bottom", "Centerline station", units="km")
     speed.setLabel("left", "Speed", units="km/h")
     speed.plot(station, data["speed_mps"] * 3.6, pen=pg.mkPen("#38bdf8", width=2))
+    if phases is not None:
+        _plot_track_phases(path, speed, phases, data)
     accel = window.addPlot(row=2, col=1, title="Acceleration along the lap")
     accel.setLabel("bottom", "Centerline station", units="km")
     accel.setLabel("left", "Acceleration", units="m/s²")
@@ -105,6 +111,46 @@ def main() -> int:
         return app.exec()
     window.close()
     return 0
+
+
+def _plot_track_phases(path, speed, phases: TrackPhases, data: np.ndarray) -> None:
+    import pyqtgraph as pg
+
+    colors = ("#60a5fa", "#fbbf24", "#a78bfa", "#34d399")
+    lap_length = phases.edges[-1]
+    station = data["track_station_m"]
+    coordinates = (data["x_m"], data["y_m"])
+
+    def segment_xy(start, end):
+        segment = np.r_[start, station[(station > start) & (station < end)], end]
+        return [np.interp(segment, station, values, period=lap_length) for values in coordinates]
+
+    plotted = set()
+    for start, end, phase in zip(phases.edges[:-1], phases.edges[1:], phases.phase_ids, strict=True):
+        name = PHASE_NAMES[phase].replace("_", " ").title() if phase not in plotted else None
+        path.plot(*segment_xy(start, end), pen=pg.mkPen(colors[phase], width=3), name=name)
+        plotted.add(phase)
+
+    if phases.braking.any():
+        path.setTitle("Racing line · dots mark planned brake onset")
+        speed.setTitle("Reference speed · braking windows shaded")
+        changes = np.flatnonzero(phases.braking[1:] != phases.braking[:-1]) + 1
+        name = "Braking window"
+        for first, last in zip(np.r_[0, changes], np.r_[changes, len(phases.braking)], strict=True):
+            if phases.braking[first]:
+                start, end = phases.edges[first], phases.edges[last]
+                band = path.plot(*segment_xy(start, end), pen=pg.mkPen("#fb7185", width=9), name=name)
+                band.setZValue(-1)
+                name = None
+                region = pg.LinearRegionItem(
+                    values=(start / 1000, end / 1000),
+                    movable=False, brush=pg.mkBrush(251, 113, 133, 52), pen=pg.mkPen(251, 113, 133, 100),
+                )
+                region.setZValue(-10)
+                speed.addItem(region, ignoreBounds=True)
+        starts = phases.planned_braking_starts
+        xy = [np.interp(starts, station, values, period=lap_length) for values in coordinates]
+        path.plot(*xy, pen=None, symbol="o", symbolSize=8, symbolPen=pg.mkPen("#f8fafc"), symbolBrush="#fb7185")
 
 
 def _closed(values: np.ndarray) -> np.ndarray:

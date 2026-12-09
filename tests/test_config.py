@@ -8,6 +8,7 @@ import yaml
 
 import plan
 from ai_racing.config import parse_config_args, resolve_device, save_run_config
+from ai_racing.planning.track_phases import TRACK_PHASES
 
 
 @pytest.mark.parametrize(
@@ -88,6 +89,7 @@ def test_planning_saves_config_in_run_and_latest_dirs(tmp_path: Path, monkeypatc
     assert (output / "config.yaml").read_bytes() == config.read_bytes()
     assert (latest / "config.yaml").read_bytes() == config.read_bytes()
     assert (latest / "resolved_config.yaml").read_bytes() == resolved_path.read_bytes()
+    assert (latest / TRACK_PHASES).read_bytes() == (output / TRACK_PHASES).read_bytes()
 
 
 def test_null_in_entry_section_restores_the_parser_default(tmp_path: Path) -> None:

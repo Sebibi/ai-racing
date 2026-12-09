@@ -16,9 +16,12 @@ from torchrl.objectives import ClipPPOLoss
 from torchrl.objectives.value import GAE
 
 from ai_racing.controllers.ppo import PPOController, ppo_mlp
+from ai_racing.planning.track_phases import PHASE_NAMES, TrackPhases
 from ai_racing.simulation.racing_env import RacingEnv
 
 logger = logging.getLogger(__name__)
+_PHASE_CONDITIONS = (*PHASE_NAMES, "braking")
+_PHASE_STD_METRICS = ("mean_policy_std_post_tanh", "mean_policy_std_post_tanh_longitudinal", "mean_policy_std_post_tanh_lateral")
 
 
 @dataclass(frozen=True)
@@ -86,12 +89,18 @@ def train_ppo(
     controller: PPOController, env: RacingEnv, settings: PPOTraining,
     log_metrics: Callable[[dict[str, float], int], None],
     *, resume: dict | None = None, evaluation_env: RacingEnv | None = None,
+    track_phases: TrackPhases | None = None,
 ) -> dict:
     frames_per_batch = settings.frames_per_batch(env.batch_size.numel())
     # Scale the Gauss-Hermite rule to integrate expectations under a standard normal.
     nodes, weights = hermgauss(32)
     normal_nodes = env.force_scale.new_tensor(nodes * math.sqrt(2))
     normal_weights = env.force_scale.new_tensor(weights / math.sqrt(math.pi))
+    if track_phases is not None:
+        phase_edges = env.lap_length.new_tensor(track_phases.edges[1:-1])
+        phase_ids = torch.as_tensor(track_phases.phase_ids, device=env.device)
+        braking = torch.as_tensor(track_phases.braking, device=env.device)
+        phase_membership = torch.column_stack((torch.nn.functional.one_hot(phase_ids, len(PHASE_NAMES)).bool(), braking))
     actor = controller.actor.eval()
     critic = ValueOperator(ppo_mlp(controller.hidden_size, 1).to(env.force_scale), in_keys=["observation"]).eval()
     advantage = GAE(gamma=settings.gamma, lmbda=settings.gae_lambda, value_network=critic).to(env.device)
@@ -156,7 +165,12 @@ def train_ppo(
             tensors = _rollout_metrics(rollout["next"], env.controller_dt)
             # The rollout stores the Gaussian scale before tanh squashes the actions.
             mean_policy_std = batch["scale"].mean(dim=0)
-            mean_policy_std_post_tanh = _mean_post_tanh_std(batch["loc"], batch["scale"], normal_nodes, normal_weights)
+            post_tanh_std = _post_tanh_std(batch["loc"], batch["scale"], normal_nodes, normal_weights)
+            mean_policy_std_post_tanh = post_tanh_std.mean(dim=0)
+            if track_phases is not None:
+                station = batch["station"].remainder(env.lap_length)
+                segments = torch.bucketize(station.contiguous(), phase_edges, right=True)
+                tensors.update(_phase_std_metrics(post_tanh_std, phase_membership[segments]))
             targets = batch["value_target"]
             residuals = targets - batch["state_value"]
             target_variance = targets.var(correction=0)
@@ -190,6 +204,11 @@ def train_ppo(
                     del metrics[key]
             if metrics["episode/laps_completed"] == 0:
                 del metrics["episode/lap_time_seconds"]
+            if track_phases is not None:
+                for phase in _PHASE_CONDITIONS:
+                    if metrics[f"phase/{phase}/samples"] == 0:
+                        for name in _PHASE_STD_METRICS:
+                            del metrics[f"phase/{phase}/{name}"]
             now = perf_counter()
             metrics["train/frames_per_second"] = batch.numel() / (now - start)
             if evaluation_env is not None and settings.eval_interval and (
@@ -214,15 +233,27 @@ def train_ppo(
 
 
 @torch.no_grad()
-def _mean_post_tanh_std(
+def _post_tanh_std(
     loc: torch.Tensor, scale: torch.Tensor, nodes: torch.Tensor, weights: torch.Tensor,
 ) -> torch.Tensor:
-    """Estimate the action standard deviation at each state, then average over states."""
+    """Estimate the action standard deviation at each rollout state."""
     actions = SafeTanhTransform()(loc.unsqueeze(-1) + scale.unsqueeze(-1) * nodes)
     means = (actions * weights).sum(dim=-1, keepdim=True)
     squared_deviations = actions.sub_(means).square_()
     variances = squared_deviations.mul_(weights).sum(dim=-1)
-    return variances.sqrt().mean(dim=0)
+    return variances.sqrt()
+
+
+def _phase_std_metrics(std: torch.Tensor, membership: torch.Tensor) -> dict[str, torch.Tensor]:
+    metrics = {}
+    for phase, mask in zip(_PHASE_CONDITIONS, membership.unbind(dim=-1), strict=True):
+        count = mask.sum()
+        longitudinal, lateral = (std * mask[:, None]).sum(dim=0) / count.clamp_min(1)
+        prefix = f"phase/{phase}"
+        metrics[f"{prefix}/samples"] = count
+        for name, value in zip(_PHASE_STD_METRICS, ((longitudinal + lateral) / 2, longitudinal, lateral), strict=True):
+            metrics[f"{prefix}/{name}"] = value
+    return metrics
 
 
 @torch.no_grad()

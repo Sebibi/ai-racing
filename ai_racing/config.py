@@ -8,7 +8,7 @@ import torch
 import yaml
 
 _SECTIONS = ("shared", "plan", "play", "train", "tune")
-_PATH_OPTIONS = {"checkpoint", "racing_line", "output_dir"}
+_PATH_OPTIONS = {"checkpoint", "racing_line", "output_dir", "phase_plan", "phases_from"}
 
 
 def resolve_device(selection: str) -> torch.device:

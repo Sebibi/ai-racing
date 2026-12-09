@@ -4,6 +4,7 @@ import argparse
 from datetime import UTC, datetime
 import json
 import logging
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -14,8 +15,11 @@ import numpy as np
 
 from ai_racing.config import parse_config_args, save_run_config
 from ai_racing.logging import configure_logging
-from ai_racing.planning.artifacts import PLAN_CSV, PLAN_FORMAT, PLAN_SUMMARY
+from ai_racing.planning.artifacts import PLAN_CSV, PLAN_FORMAT, PLAN_SUMMARY, plan_csv_path, read_plan_summary
 from ai_racing.planning.racing_line import DEFAULT_CONTROL_SMOOTHING, PLAN_COLUMNS, plan_racing_line
+from ai_racing.planning.track_phases import (
+    DEFAULT_BRAKING_LEAD_PERCENT, DEFAULT_MAX_BRAKING_LEAD_M, TRACK_PHASES, build_track_phases, track_phases_path,
+)
 from ai_racing.simulation import PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 from ai_racing.tracks.catalog import load_track
@@ -44,14 +48,36 @@ def main() -> int:
     parser.add_argument("--min-fx", type=float, help="Braking force limit in N (negative, defaults to -max-fx).")
     parser.add_argument("--max-fy", type=float, default=defaults.max_fy, help="Lateral force limit in N.")
     parser.add_argument("--output-dir", type=Path, help="New result directory under runs/planning by default.")
+    parser.add_argument("--phases-from", type=Path, help="Label the phases of an existing plan without re-optimizing it.")
+    parser.add_argument(
+        "--braking-lead-percent", type=float, default=DEFAULT_BRAKING_LEAD_PERCENT,
+        help="Lead-in for braking metrics as a percent of each planned braking zone (default: %(default)g).",
+    )
+    parser.add_argument(
+        "--max-braking-lead-m", type=float, default=DEFAULT_MAX_BRAKING_LEAD_M,
+        help="Maximum braking lead-in distance in meters (default: %(default)g).",
+    )
     parser.add_argument(
         "--view", action=argparse.BooleanOptionalAction, default=False,
         help="Save planning plots after optimization.",
     )
     args = parse_config_args(parser, "plan")
+    braking_options = dict(braking_lead_percent=args.braking_lead_percent, max_braking_lead_m=args.max_braking_lead_m)
+    if not all(math.isfinite(value) and value >= 0 for value in braking_options.values()):
+        parser.error("Braking lead percent and maximum distance must be finite and nonnegative.")
 
     configure_logging()
     try:
+        if args.phases_from is not None:
+            csv_path = plan_csv_path(args.phases_from.expanduser()).resolve()
+            summary = read_plan_summary(csv_path)
+            track = load_track(summary["track"] if summary is not None else args.track)
+            phase_path = track_phases_path(csv_path)
+            build_track_phases(track, csv_path, **braking_options).save(phase_path)
+            print(phase_path)
+            if args.view:
+                _view_plan(csv_path)
+            return 0
         track = load_track(args.track)
         vehicle = POINT_MASS_MODELS[args.vehicle](
             mass=args.mass, max_fx=args.max_fx, min_fx=args.min_fx, max_fy=args.max_fy,
@@ -108,6 +134,7 @@ def main() -> int:
         output / PLAN_CSV, plan.samples, delimiter=",", header=",".join(PLAN_COLUMNS),
         comments="", fmt="%.10g",
     )
+    build_track_phases(track, output / PLAN_CSV, **braking_options).save(output / TRACK_PHASES)
     (output / PLAN_SUMMARY).write_text(
         json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
@@ -116,13 +143,10 @@ def main() -> int:
         plan.solver_status, plan.intervals, plan.lap_time, plan.seed_lap_time,
     )
     print((output / PLAN_CSV).resolve())
-    
+
     if args.view:
-        subprocess.run(
-            [sys.executable, "-m", "ai_racing.rendering.view_plan", str(output / PLAN_CSV)],
-            check=True,
-        )
-        
+        _view_plan(output / PLAN_CSV)
+
     # copy run to latest directory
     latest_dir = _ROOT / "runs" / "planning" / f"{Path(args.track).stem}_latest"
     if output.resolve() != latest_dir.resolve():
@@ -130,6 +154,10 @@ def main() -> int:
             shutil.rmtree(latest_dir)
         shutil.copytree(output, latest_dir)
     return 0
+
+
+def _view_plan(csv_path: Path) -> None:
+    subprocess.run([sys.executable, "-m", "ai_racing.rendering.view_plan", str(csv_path)], check=True)
 
 
 if __name__ == "__main__":
