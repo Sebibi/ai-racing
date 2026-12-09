@@ -58,8 +58,8 @@ play:
   controller_dt: 0.1
 
   
+  num_laps: 1
   speed: null
-  seconds: null
   device: cpu
   render: true
   fps: 10

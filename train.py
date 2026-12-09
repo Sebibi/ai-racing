@@ -48,7 +48,7 @@ def main() -> int:
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
     parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
     parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
-    parser.add_argument("--start-speed", type=float, help="Speed at each reset in m/s.")
+    parser.add_argument("--start-speed", type=float, help="Speed for random centerline starts in m/s.")
     parser.add_argument("--episode-seconds", type=float, help="Time limit per episode in seconds.")
     parser.add_argument(
         "--command-smoothing", type=float,

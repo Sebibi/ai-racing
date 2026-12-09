@@ -61,6 +61,38 @@ def test_records_lap_time_from_progress_crossing() -> None:
     assert metrics["max_cross_track_error_m"] < 0.05
 
 
+def test_lap_rollout_ends_at_the_first_sample_past_the_finish() -> None:
+    track = circle(radius=10, track_width=4).to(dtype=torch.float32)
+    vehicle = PointMass()
+    controller = StanleyController(mass=vehicle.mass)
+    simulation = CenterlineSimulation(vehicle, controller, CenterlineReference(track, 7), controller_dt=0.07)
+
+    rollout = record_rollout(simulation, num_laps=2, record_controls=True)
+
+    finish = 2 * rollout.lap_length
+    assert rollout.progress[-2] < finish <= rollout.progress[-1]
+    metrics = rollout.metrics()
+    assert metrics["completed_laps"] == 2
+    assert 0 <= rollout.time[-1] - sum(metrics["lap_times_s"]) < vehicle.dt
+    assert len(rollout.acceleration) == len(rollout.time) - 1
+    assert rollout.control is not None
+    assert rollout.control.time[-1] < rollout.time[-1]
+
+
+def test_lap_rollout_is_bounded_when_the_car_stalls(monkeypatch: pytest.MonkeyPatch) -> None:
+    track = circle(radius=10, track_width=4)
+    vehicle = PointMass()
+    controller = StanleyController(mass=vehicle.mass)
+    reference = CenterlineReference(track, 7)
+    simulation = CenterlineSimulation(vehicle, controller, reference)
+    monkeypatch.setattr(simulation, "step", lambda state, **_: state)
+
+    metrics = record_rollout(simulation, num_laps=1).metrics()
+
+    assert metrics["completed_laps"] == 0
+    assert 0 <= metrics["duration_s"] - 3 * reference.nominal_lap_time < vehicle.dt
+
+
 def test_bundled_optimized_line_changes_the_rollout_reference() -> None:
     data = Path(__file__).resolve().parents[2] / "data" / "tracks"
     track = load_csv(data / "spielberg.csv")

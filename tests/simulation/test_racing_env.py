@@ -40,6 +40,33 @@ def test_batched_env_preserves_transitions_when_resetting_finished_cars(device: 
     torch.testing.assert_close(next_state["track_offset"][:3], torch.zeros(3, device=device))
 
 
+def test_finished_car_resets_to_a_live_state_from_the_previous_rollout() -> None:
+    track = circle()
+    env = RacingEnv(track, PointMass(), num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1)
+    state = env.reset()
+    history = env.reference.initial_state(track.lap_length * track.lap_length.new_tensor([1.25, 0.5]))
+    history["velocity"][0] *= 0.75
+    history["local_acceleration"][0, 0] = 2.0
+    history.set("done", torch.tensor([[False], [True]]))
+    expected = history[0].clone()
+    env.set_reset_history(history)
+    history["position"].zero_()
+
+    state["episode_steps"][0] = env.max_steps - 1
+    state.set("action", torch.zeros_like(state["previous_action"]))
+    transition, next_state = env.step_and_maybe_reset(state)
+
+    assert transition["next", "truncated"][0].item()
+    for key in ("position", "velocity", "yaw", "local_acceleration"):
+        torch.testing.assert_close(next_state[key][0], expected[key])
+    torch.testing.assert_close(next_state["station"][0], expected["station"].remainder(track.lap_length))
+    torch.testing.assert_close(next_state["episode_start"][0], next_state["station"][0])
+    assert next_state["episode_steps"].tolist() == [0, 1]
+    assert next_state["episode_return"][0].item() == 0
+    assert not next_state["done"].any()
+    torch.testing.assert_close(next_state["position"][1], transition["next", "position"][1])
+
+
 def test_command_smoothing_uses_each_cars_previous_action_and_clears_on_reset() -> None:
     env = RacingEnv(
         circle(), PointMass(), num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1,

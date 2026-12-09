@@ -43,7 +43,7 @@ def main() -> int:
     parser.add_argument("--reference", choices=["opt", "centerline"], default="centerline")
     parser.add_argument("--racing-line", type=Path, help="Optimized reference CSV or saved plan directory.")
     parser.add_argument("--speed", type=float, help="Target speed for Stanley or starting speed for PPO, in m/s.")
-    parser.add_argument("--seconds", type=float, help="Simulated duration. Defaults to one nominal lap.")
+    parser.add_argument("--num-laps", "--num_laps", type=int, default=1, help="Number of laps to complete (default: 1).")
     parser.add_argument("--device", default="cpu", help="PyTorch rollout device.")
     parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
     parser.add_argument(
@@ -64,12 +64,13 @@ def main() -> int:
     args = parse_config_args(parser, "play")
 
     for name, value in (
-        ("--seconds", args.seconds),
         ("--playback-rate", args.playback_rate),
         ("--camera-width", args.camera_width),
     ):
         if value is not None and (not math.isfinite(value) or value <= 0):
             parser.error(f"{name} must be finite and positive.")
+    if args.num_laps <= 0:
+        parser.error("--num-laps must be positive.")
     if args.fps <= 0:
         parser.error("--fps must be positive.")
     if args.controller == "ppo" and args.reference != "centerline":
@@ -154,18 +155,22 @@ def main() -> int:
         except OSError as exc:
             parser.error(str(exc))
 
-    duration = reference.nominal_lap_time if args.seconds is None else args.seconds
     save_run_config(
         output, "play", args, mass=vehicle.mass, max_fx=vehicle.max_fx, max_fy=vehicle.max_fy,
         physics_dt=vehicle.dt, controller_dt=simulation.controller_dt, racing_line=line_file,
-        speed=speed, seconds=duration,
+        speed=speed,
     )
     logger.info(
-        "Recording %.2f simulated seconds at %g Hz physics and %g Hz control",
-        duration, 1 / vehicle.dt, 1 / simulation.controller_dt,
+        "Recording %d lap(s) at %g Hz physics and %g Hz control",
+        args.num_laps, 1 / vehicle.dt, 1 / simulation.controller_dt,
     )
-    rollout = record_rollout(simulation, duration, record_controls=ffmpeg is not None)
+    rollout = record_rollout(simulation, num_laps=args.num_laps, record_controls=ffmpeg is not None)
     metrics = rollout.metrics()
+    if metrics["completed_laps"] < args.num_laps:
+        logger.warning(
+            "Stopped after %.2f simulated seconds with %d of %d laps completed",
+            metrics["duration_s"], metrics["completed_laps"], args.num_laps,
+        )
     metrics["configuration"] = {
         "track": args.track,
         "controller": args.controller,
@@ -178,6 +183,7 @@ def main() -> int:
         "controller_dt_s": simulation.controller_dt,
         "reference": args.reference,
         "racing_line": str(line_file) if line_file else None,
+        "num_laps": args.num_laps,
         "device": args.device,
         "render": args.render,
         "video_fps": args.fps,

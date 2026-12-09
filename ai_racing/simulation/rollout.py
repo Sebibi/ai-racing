@@ -1,3 +1,4 @@
+from bisect import bisect_left
 from dataclasses import dataclass
 from math import ceil, isfinite
 
@@ -8,6 +9,9 @@ from tensordict import TensorDictBase
 from tqdm import tqdm
 
 from .centerline import CenterlineSimulation
+
+_LAP_TIME_LIMIT_FACTOR = 3
+_ROLLOUT_BLOCK_STEPS = 64
 
 
 @dataclass(frozen=True)
@@ -74,14 +78,26 @@ class Rollout:
 
 
 @torch.no_grad()
-def record_rollout(simulation: CenterlineSimulation, seconds: float, *, record_controls: bool = False) -> Rollout:
-    """Record one vehicle without transferring data during integration."""
-    if not isfinite(seconds) or seconds <= 0:
-        raise ValueError("Rollout duration must be finite and positive.")
+def record_rollout(
+    simulation: CenterlineSimulation, seconds: float | None = None, *,
+    num_laps: int | None = None, record_controls: bool = False,
+) -> Rollout:
+    """Record one vehicle for a duration or until it crosses the requested lap station."""
+    if (seconds is None) == (num_laps is None):
+        raise ValueError("Specify either a rollout duration or a lap count.")
     reference = simulation.reference
     length = reference.path.lap_length
+    lap_length = length.item()
+    finish_station = None
+    if num_laps is not None:
+        if type(num_laps) is not int or num_laps < 1:
+            raise ValueError("Rollout lap count must be a positive integer.")
+        finish_station = lap_length * num_laps
+        seconds = _LAP_TIME_LIMIT_FACTOR * num_laps * reference.nominal_lap_time
+    if seconds is None or not isfinite(seconds) or seconds <= 0:
+        raise ValueError("Rollout duration must be finite and positive.")
     dt = simulation.vehicle.dt
-    steps = ceil(seconds / dt)
+    max_steps = ceil(seconds / dt)
     state = simulation.reset(length.new_zeros(()))
     history = [state]
     control_times = []
@@ -91,9 +107,27 @@ def record_rollout(simulation: CenterlineSimulation, seconds: float, *, record_c
         control_times.append(step * dt + offset)
         observations.append(observation)
 
-    for step in tqdm(range(steps), colour="green", desc="Rollout", unit="step", ncols=80):
-        state = simulation.step(state, on_control=record_control if record_controls else None)
-        history.append(state)
+    on_control = record_control if record_controls else None
+    total = max_steps if finish_station is None else None
+    with tqdm(total=total, colour="green", desc="Rollout", unit="step", ncols=80) as progress_bar:
+        for start in range(0, max_steps, _ROLLOUT_BLOCK_STEPS):
+            stop = min(start + _ROLLOUT_BLOCK_STEPS, max_steps)
+            for step in range(start, stop):
+                state = simulation.step(state, on_control=on_control)
+                history.append(state)
+            if finish_station is not None:
+                # Check a block together to avoid synchronizing the device at each physics step.
+                stations = torch.stack([sample["station"] for sample in history[start + 1:]])
+                crossings = np.flatnonzero(stations.cpu().numpy().astype(np.float64) >= finish_station)
+                if crossings.size:
+                    stop = start + int(crossings[0]) + 1
+                    del history[stop + 1:]
+                    progress_bar.update(stop - start)
+                    break
+            progress_bar.update(stop - start)
+
+    steps = len(history) - 1
+    control_end = bisect_left(control_times, steps * dt)
 
     position, velocity, station, yaw = (
         torch.stack([state[key] for state in history])
@@ -121,8 +155,10 @@ def record_rollout(simulation: CenterlineSimulation, seconds: float, *, record_c
         progress=station.cpu().numpy(),
         cross_track_error=offset.cpu().numpy(),
         target_speed=reference.speed if reference.speed is not None else target_speed.cpu().numpy(),
-        lap_length=length.item(),
+        lap_length=lap_length,
         yaw=yaw.cpu().numpy(),
         acceleration=acceleration.cpu().numpy(),
-        control=ControlTrace(np.asarray(control_times), torch.stack(observations).cpu()) if record_controls else None,
+        control=ControlTrace(
+            np.asarray(control_times[:control_end]), torch.stack(observations[:control_end]).cpu(),
+        ) if record_controls else None,
     )

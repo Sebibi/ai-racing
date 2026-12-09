@@ -115,7 +115,7 @@ controller and physics steps for tracking the higher optimized speeds.
 
 ```sh
 uv run --locked python play.py --reference opt --racing-line runs/planning/spielberg \
-  --physics-dt 0.02 --controller-dt 0.02 --seconds 66
+  --physics-dt 0.02 --controller-dt 0.02 --num-laps 1
 ```
 
 ## Track handling
@@ -252,12 +252,16 @@ With FFmpeg and its H.264 encoder (`libx264`) on PATH, run from the checkout:
 ```sh
 uv run --locked python play.py
 uv run --locked python play.py --track sao_paulo --controller stanley --vehicle point_mass \
-  --reference opt --seconds 30 --playback-rate 1
+  --reference opt --num-laps 2 --playback-rate 1
 uv run --locked python play.py --physics-dt 0.02 --controller-dt 0.1
 ```
 
 The default is Spielberg with the Stanley controller, point mass, and
-centerline at 18 m/s for one nominal lap. The MP4 plays at 8× by default.
+centerline at 18 m/s for one lap. Use `--num-laps` (also `--num_laps`) or
+`play.num_laps` in YAML to choose the lap count. Playback ends at the first
+physics sample after reaching the requested lap count. If the run reaches
+three times the requested laps' nominal duration, it saves the partial rollout
+and logs a warning. The MP4 plays at 8× by default.
 Use `--track` with `spielberg`, `sao_paulo`, `circle`, `oval`,
 `rounded_rectangle`, or a track CSV path. Use `--checkpoint controller.json`
 to load a saved Stanley configuration. Playback uses its saved mass for the
@@ -289,7 +293,7 @@ Git-ignored. Use `--output-dir` to create a run in a specific location.
 
 ```sh
 uv run --locked python train.py --track spielberg --controller ppo --vehicle point_mass
-uv run --locked python play.py --controller ppo --seconds 60
+uv run --locked python play.py --controller ppo --num-laps 1
 ```
 
 Each update collects `--num-envs × --rollout-steps` transitions in one PyTorch
@@ -299,7 +303,10 @@ networks share the device selected by `--device`.
 Use `--device cuda` with a CUDA-enabled PyTorch build. `--physics-dt` and
 `--controller-dt` set the integration and policy rates independently.
 
-Cars start at random points on the centerline at `--start-speed`. They learn
+Cars start at random points on the centerline at `--start-speed` until a PPO
+rollout supplies states for resets. Later resets sample a nonterminal vehicle
+state from the most recent rollout that contains one, keeping its saved
+velocity. The sampled position becomes the start of the new episode. Cars learn
 from signed forward progress, a lap completion bonus, and penalties for lateral
 offset and leaving the track. A lap or an off-track excursion ends the episode.
 `--command-smoothing` penalizes squared changes in normalized forward and

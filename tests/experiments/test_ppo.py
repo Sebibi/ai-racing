@@ -12,6 +12,7 @@ from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import read_ppo_checkpoint
 from ai_racing.experiments.ppo import _adapt_learning_rate
 from ai_racing.simulation import CenterlineReference
+from ai_racing.tracks import oval
 from ai_racing.tracks.catalog import load_track
 
 
@@ -93,10 +94,11 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     torch.testing.assert_close(force, controller.step(observations), atol=0, rtol=0)
 
     play_config = tmp_path / "play.yaml"
-    play_config.write_text("play:\n  controller: ppo\n  seconds: 1.0\n  render: true\n", encoding="utf-8")
+    play_config.write_text("play:\n  controller: ppo\n  num_laps: 2\n  render: true\n", encoding="utf-8")
     play_output = tmp_path / "play"
+    monkeypatch.setattr(play, "load_track", lambda _: oval(15, 10, track_width=4))
     monkeypatch.setattr(sys, "argv", [
-        "play.py", "--config", str(play_config), "--seconds", ".12", "--no-render", "--output-dir", str(play_output),
+        "play.py", "--config", str(play_config), "--num_laps", "1", "--no-render", "--output-dir", str(play_output),
     ])
     assert play.main() == 0
     settings = json.loads((play_output / "metrics.json").read_text())["configuration"]
@@ -106,9 +108,10 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert settings["vehicle_mass_kg"] == 750
     assert settings["physics_dt_s"] == 0.02
     assert settings["controller_dt_s"] == 0.03
+    assert settings["num_laps"] == 1
     assert (play_output / "config.yaml").read_bytes() == play_config.read_bytes()
     play_settings = yaml.safe_load((play_output / "resolved_config.yaml").read_text(encoding="utf-8"))["play"]
-    assert play_settings["seconds"] == 0.12
+    assert play_settings["num_laps"] == 1
     assert play_settings["render"] is False
     assert play_settings["checkpoint"] == str(latest)
     assert play_settings["mass"] == 750

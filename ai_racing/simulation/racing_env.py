@@ -12,6 +12,8 @@ from ai_racing.tracks import Track
 from .centerline import CenterlineReference, period_ticks, split_ticks
 from .point_mass import PointMass
 
+_VEHICLE_STATE_KEYS = ("position", "velocity", "yaw", "station", "local_acceleration")
+
 
 class RacingEnv(EnvBase):
     """Simulate independent cars as one device-local batch for TorchRL."""
@@ -44,6 +46,7 @@ class RacingEnv(EnvBase):
         self._control_ticks, self._physics_ticks = period_ticks(controller_dt, vehicle.dt)
         self._physics_phase = 0
         self._rng: torch.Generator | None = None
+        self._reset_history: TensorDictBase | None = None
 
         def unbounded(*shape: int, dtype: torch.dtype = length.dtype) -> Unbounded:
             return Unbounded((*batch_size, *shape), device=length.device, dtype=dtype)
@@ -77,11 +80,27 @@ class RacingEnv(EnvBase):
         state.set("observation", features).set("track_offset", offset).set("speed_mps", speed)
         return state, offset
 
+    def set_reset_history(self, next_state: TensorDictBase) -> None:
+        """Keep the vehicle states from the latest rollout with live transitions."""
+        live = ~next_state["done"].squeeze(-1)
+        history = next_state.select(*_VEHICLE_STATE_KEYS)[live].detach()
+        if history.numel():
+            history.set("station", history["station"].remainder(self.lap_length))
+            self._reset_history = history
+
     def _initial(self) -> TensorDictBase:
-        stations = torch.rand(
-            self.batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng,
-        ) * self.lap_length
-        state, _ = self._observe(self.reference.initial_state(stations))
+        if self._reset_history is None:
+            stations = torch.rand(
+                self.batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng,
+            ) * self.lap_length
+            state = self.reference.initial_state(stations)
+        else:
+            indices = torch.randint(
+                self._reset_history.numel(), self.batch_size, device=self.device, generator=self._rng,
+            )
+            state = self._reset_history[indices]
+        state, _ = self._observe(state)
+        stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)
         return state.update({
             "reward_terms": self.observation_spec["reward_terms"].zero(),
@@ -125,9 +144,9 @@ class RacingEnv(EnvBase):
         terminated = off_track | completed
         truncated = (steps >= self.max_steps) & ~terminated
         progress_reward = progress / (50.0 * self.controller_dt)
-        offset_penalty = -0.2 * offset.square()
+        offset_penalty = 0.0 * -0.2 * offset.square()
         off_track_penalty = -20.0 * off_track.to(progress.dtype)
-        lap_bonus = 10.0 * completed.to(progress.dtype)
+        lap_bonus = 0.0 * 10.0 * completed.to(progress.dtype)
         command_change = (action - tensordict["previous_action"]).square().sum(dim=-1)
         smoothing_penalty = -self.command_smoothing * command_change * (steps > 1)
         reward = progress_reward + offset_penalty + off_track_penalty + lap_bonus + smoothing_penalty

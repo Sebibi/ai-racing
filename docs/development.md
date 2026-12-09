@@ -50,8 +50,8 @@ It uses FFmpeg with `libx264` on PATH. `ffprobe` reports the video stream.
 
 ```sh
 smoke_dir="$(mktemp -d)"
-uv run --locked python play.py --track spielberg --seconds 1 \
-  --playback-rate 1 --fps 10 --output-dir "$smoke_dir/play"
+uv run --locked python play.py --track spielberg --num-laps 1 \
+  --playback-rate 240 --fps 10 --output-dir "$smoke_dir/play"
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height \
   "$smoke_dir/play/rollout.mp4"
 ```
@@ -73,8 +73,8 @@ smoke_dir="$(mktemp -d)"
 uv run --locked python plan.py --track oval --max-speed 90 --output-dir "$smoke_dir/plan"
 uv run --locked python -m ai_racing.rendering.view_plan "$smoke_dir/plan"
 uv run --locked python play.py --reference opt --racing-line "$smoke_dir/plan" \
-  --physics-dt 0.02 --controller-dt 0.02 --seconds 2 --fps 10 \
-  --playback-rate 1 --output-dir "$smoke_dir/play"
+  --physics-dt 0.02 --controller-dt 0.02 --num-laps 1 --fps 10 \
+  --playback-rate 20 --output-dir "$smoke_dir/play"
 ```
 
 Check solver status and predicted lap time in `plan/summary.json`, the
