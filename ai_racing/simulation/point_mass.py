@@ -115,50 +115,87 @@ class PointMass:
 
 
 class RealisticPointMass(PointMass):
-    """Point mass with a rounded L0.5 traction envelope."""
+    """Point mass with a radially scalable, rounded Lp traction envelope."""
 
-    _smoothing = 0.02  # As a fraction of each axis's force limit.
-    # _smoothing = 0.2  # As a fraction of each axis's force limit.
-    _root_at_zero = math.sqrt(_smoothing)
-    _root_span = (1 + _smoothing**2)**0.25 - _root_at_zero
-    # Each normalized component reaches its minimum second derivative at
-    # a magnitude of sqrt(6) * smoothing. There are no mixed derivatives.
-    traction_hessian_lower_bound = -1 / (_root_span * _smoothing**1.5 * 7**1.75)
+    def __init__(
+        self, *, p: float = 0.5, smoothing: float | None = 0.1, **kwargs
+    ) -> None:
+        """Set the exponent and smoothing relative to the normalized force magnitude.
+
+        Powers below 2 require positive smoothing for finite derivatives on
+        the axes. Smoothing defaults to 0.02 for p < 2 and zero otherwise.
+        """
+        super().__init__(**kwargs)
+        if not math.isfinite(p) or p <= 0:
+            raise ValueError("p must be finite and positive.")
+        if smoothing is None:
+            smoothing = 0.02 if p < 2 else 0.0
+        if not math.isfinite(smoothing) or smoothing < 0:
+            raise ValueError("smoothing must be finite and nonnegative.")
+        if p < 2 and smoothing == 0:
+            raise ValueError("smoothing must be positive when p is below 2.")
+
+        self._p = p
+        q = self._half_power = p / 2
+        self._smoothing_sq = smoothing**2 if p != 2 else 0.0
+        axis_power = self._smoothing_sq**q
+        self._power_limit = (1 + self._smoothing_sq)**q + axis_power
+        if self._smoothing_sq and p < 4:
+            # Both squared components are at least smoothing² on the boundary.
+            self._power_at_zero = axis_power * (1 - q + q * (q - 1) / 2)
+            self._power_span = self._power_limit - 2 * self._power_at_zero
+            if p < 1:
+                # The minimum curvature of each continued power occurs at
+                # the cutoff. The two quadratic forms sum to (1 + 2s²)I.
+                self.traction_hessian_lower_bound = (
+                    p * (p - 1) * (axis_power / self._smoothing_sq)
+                    * (1 + 2 * self._smoothing_sq) / self._power_span
+                )
+
+    def _squared_components(self, fx, fy):
+        fx_sq, fy_sq = fx**2, fy**2
+        rounding = self._smoothing_sq * (fx_sq + fy_sq)
+        return fx_sq + rounding, fy_sq + rounding
+
+    def _continued_power(self, squared):
+        """Use a quadratic Taylor continuation below the boundary's minimum."""
+        distance = squared - self._smoothing_sq
+        # Write max(squared, smoothing²) with operators shared by Torch and CasADi.
+        base = self._smoothing_sq + (distance + abs(distance)) / 2
+        offset = (squared - base) / base
+        q = self._half_power
+        return base**q * (1 + q * offset * (1 + (q - 1) * offset / 2))
 
     def traction_utilization(self, fx, fy):
-        """Round the square-root cusps and keep the pure-axis limits at 1."""
-        fx_root = (fx**2 + self._smoothing**2)**0.25 - self._root_at_zero
-        fy_root = (fy**2 + self._smoothing**2)**0.25 - self._root_at_zero
-        return (fx_root + fy_root) / self._root_span
+        """Evaluate the unit traction bound with finite second derivatives."""
+        if self._p == 2:
+            return super().traction_utilization(fx, fy)
+        if not self._smoothing_sq:
+            return abs(fx)**self._p + abs(fy)**self._p
+
+        x, y = self._squared_components(fx, fy)
+        if self._p < 4:
+            total = self._continued_power(x) + self._continued_power(y)
+            return (total - 2 * self._power_at_zero) / self._power_span
+        return (x**self._half_power + y**self._half_power) / self._power_limit
 
     def limit_force(self, force: Tensor) -> Tensor:
-        """Scale infeasible forces along their ray to the traction boundary."""
+        """Clip along the force direction using the radius in normalized coordinates."""
+        if self._p == 2:
+            return super().limit_force(force)
         fx, fy = self._normalize_force(force)
-        feasible = self.traction_utilization(fx, fy) <= 1
-        axis_scale = torch.maximum(fx.abs(), fy.abs()).clamp_min(1).reciprocal()
-        fx, fy = fx * axis_scale, fy * axis_scale
-
-        # Utilization increases along each ray, but smoothing removes homogeneity.
-        lower, upper = torch.zeros_like(fx), torch.ones_like(fx)
-        for _ in range(53 if force.dtype == torch.float64 else 24):
-            mid = (lower + upper) / 2
-            inside = self.traction_utilization(fx * mid, fy * mid) <= 1
-            lower = torch.where(inside, mid, lower)
-            upper = torch.where(inside, upper, mid)
-
-        # Recover the slope of the boundary scale for PyTorch autograd. The
-        # bisection comparisons alone only identify a feasible scale value.
-        if force.requires_grad:
-            scale = lower + (upper - lower) / 2
-            x, y = fx * scale, fy * scale
-            slope = (
-                x * fx * (x**2 + self._smoothing**2)**-0.75
-                + y * fy * (y**2 + self._smoothing**2)**-0.75
-            ) / (2 * self._root_span)
-            slope = torch.where(feasible, 1, slope)
-            correction = (1 - self.traction_utilization(x, y)) / slope.detach()
-            lower = lower + (correction - correction.detach())
-        scale = torch.where(feasible, 1, axis_scale * lower)
+        axis_scale = torch.maximum(fx.abs(), fy.abs()).clamp_min(1)
+        fx, fy = fx / axis_scale, fy / axis_scale
+        if self._smoothing_sq:
+            x, y = self._squared_components(fx, fy)
+            # Flooring these terms only affects interior forces. It keeps
+            # gradients finite at zero without changing the projection.
+            x = x.clamp_min(self._smoothing_sq).pow(self._half_power)
+            y = y.clamp_min(self._smoothing_sq).pow(self._half_power)
+            radius_power = (x + y) / self._power_limit
+        else:
+            radius_power = self.traction_utilization(fx, fy)
+        scale = radius_power.clamp_min(1).pow(-1 / self._p) / axis_scale
         return force * scale[..., None]
 
 
