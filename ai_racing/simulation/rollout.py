@@ -1,6 +1,8 @@
+import csv
 from bisect import bisect_left
 from dataclasses import dataclass
 from math import ceil, isfinite
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -16,10 +18,12 @@ _ROLLOUT_BLOCK_STEPS = 64
 
 @dataclass(frozen=True)
 class ControlTrace:
-    """Observations at actual control ticks, including ticks between physics samples."""
+    """Observations and forces at actual control ticks, including ticks between physics samples."""
 
     time: NDArray
     observations: TensorDictBase
+    requested_force: NDArray
+    applied_force: NDArray
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,38 @@ class Rollout:
             "rms_cross_track_error_m": float(np.sqrt(np.mean(self.cross_track_error**2))),
             "max_cross_track_error_m": float(np.abs(self.cross_track_error).max()),
         }
+
+
+def save_rollout_csv(directory: Path, rollout: Rollout) -> None:
+    """Export the physics samples and control ticks on their respective time grids."""
+    samples = np.column_stack((
+        rollout.time, rollout.progress, rollout.position, rollout.yaw, rollout.speed,
+        rollout.target_speeds, rollout.cross_track_error,
+    ))
+    with (directory / "telemetry.csv").open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow((
+            "time_s", "progress_m", "x_m", "y_m", "yaw_rad", "speed_mps",
+            "reference_speed_mps", "cross_track_error_m", "ax_mps2", "ay_mps2",
+        ))
+        writer.writerows((*sample, *acceleration) for sample, acceleration in zip(
+            samples[:-1], rollout.acceleration, strict=True,
+        ))
+        writer.writerow((*samples[-1], "", ""))
+
+    if rollout.control is not None:
+        control = rollout.control
+        station = control.observations["station"].numpy()
+        speed = control.observations["velocity"].norm(dim=-1).numpy()
+        with (directory / "controls.csv").open("w", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file)
+            writer.writerow((
+                "time_s", "progress_m", "speed_mps",
+                "requested_fx_n", "requested_fy_n", "applied_fx_n", "applied_fy_n",
+            ))
+            writer.writerows(np.column_stack((
+                control.time, station, speed, control.requested_force, control.applied_force,
+            )))
 
 
 @torch.no_grad()
@@ -146,6 +182,16 @@ def record_rollout(
         dim=-1,
     )
     signals = (position, speed, station, offset, target_speed, yaw, acceleration)
+    control = None
+    if record_controls:
+        control_observations = torch.stack(observations[:control_end])
+        requested_force = control_observations.pop("requested_force")
+        applied_force = simulation.vehicle.limit_force(requested_force)
+        signals += (requested_force, applied_force)
+        control = ControlTrace(
+            np.asarray(control_times[:control_end]), control_observations.cpu(),
+            requested_force.cpu().numpy(), applied_force.cpu().numpy(),
+        )
     if not all(torch.isfinite(tensor).all() for tensor in signals):
         raise ValueError("Rollout produced non-finite telemetry.")
     return Rollout(
@@ -158,7 +204,5 @@ def record_rollout(
         lap_length=lap_length,
         yaw=yaw.cpu().numpy(),
         acceleration=acceleration.cpu().numpy(),
-        control=ControlTrace(
-            np.asarray(control_times[:control_end]), torch.stack(observations[:control_end]).cpu(),
-        ) if record_controls else None,
+        control=control,
     )

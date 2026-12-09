@@ -22,7 +22,7 @@ from ai_racing.planning.artifacts import plan_csv_path, read_plan_speed_profile,
 from ai_racing.rendering.timeline import DEFAULT_CAMERA_WIDTH_M
 from ai_racing.simulation import CenterlineReference, CenterlineSimulation, PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
-from ai_racing.simulation.rollout import Rollout, record_rollout
+from ai_racing.simulation.rollout import Rollout, record_rollout, save_rollout_csv
 from ai_racing.tracks import Track, load_racing_line
 from ai_racing.tracks.catalog import TRACK_DATA, load_track, track_csv_path
 
@@ -184,7 +184,7 @@ def main() -> int:
         "Recording %d lap(s) on %s at %g Hz physics and %g Hz control",
         args.num_laps, args.device, 1 / vehicle.dt, 1 / simulation.controller_dt,
     )
-    rollout = record_rollout(simulation, num_laps=args.num_laps, record_controls=ffmpeg is not None)
+    rollout = record_rollout(simulation, num_laps=args.num_laps, record_controls=True)
     metrics = rollout.metrics()
     if metrics["completed_laps"] < args.num_laps:
         logger.warning(
@@ -216,18 +216,20 @@ def main() -> int:
         json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
 
+    plot_rollout = rollout
+    if ppo_checkpoint is not None and line is not None and line.has_speed_profile:
+        speed_profile = read_plan_speed_profile(line_file)
+        if speed_profile is not None:
+            stations, speeds = speed_profile.T
+            plot_speeds = np.interp(rollout.progress, stations, speeds, period=rollout.lap_length)
+        else:
+            length = line.lap_length
+            stations = length.new_tensor(rollout.progress) * (length / rollout.lap_length)
+            plot_speeds = line.sample_speed(stations)[0].cpu().numpy()
+        plot_rollout = replace(rollout, target_speed=plot_speeds)
+    save_rollout_csv(output, plot_rollout)
+
     if ffmpeg is not None:
-        plot_rollout = rollout
-        if ppo_checkpoint is not None and line is not None and line.has_speed_profile:
-            speed_profile = read_plan_speed_profile(line_file)
-            if speed_profile is not None:
-                stations, speeds = speed_profile.T
-                plot_speeds = np.interp(rollout.progress, stations, speeds, period=rollout.lap_length)
-            else:
-                length = line.lap_length
-                stations = length.new_tensor(rollout.progress) * (length / rollout.lap_length)
-                plot_speeds = line.sample_speed(stations)[0].cpu().numpy()
-            plot_rollout = replace(rollout, target_speed=plot_speeds)
         _render(output, track, plot_reference, vehicle, controller, plot_rollout, args, ffmpeg)
 
     logger.info(

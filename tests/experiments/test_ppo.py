@@ -99,6 +99,10 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
     assert metrics["configuration"]["racing_line"] == str(line)
     assert metrics["configuration"]["vehicle_mass_kg"] == 800
     assert metrics["configuration"]["longitudinal_gain"] == 1.0
+    telemetry = np.genfromtxt(output / "telemetry.csv", delimiter=",", names=True)
+    assert telemetry["speed_mps"][0] == pytest.approx(14)
+    assert telemetry["reference_speed_mps"][0] == pytest.approx(32)
+    assert np.ptp(telemetry["reference_speed_mps"]) > 0
 
 
 def test_training_publishes_policy_and_playback_uses_saved_settings(
@@ -216,6 +220,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert play_settings["mass"] == 750
     assert play_settings["controller_dt"] == 0.03
     assert play_settings["longitudinal_gain"] == 1.15
+    assert (play_output / "telemetry.csv").is_file()
+    assert (play_output / "controls.csv").is_file()
 
     legacy = tmp_path / "legacy.pt"
     controller.configuration.pop("num_mini_batches")

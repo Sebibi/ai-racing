@@ -14,11 +14,16 @@ from ai_racing.tracks import Track
 
 from .base import Controller
 
+def powerspace(start, stop, num, exponent=1.0):
+    t = np.linspace(0, 1, num)
+    return start + (stop - start) * t**exponent
+
 PPO_RUNS = Path(__file__).resolve().parents[2] / "runs" / "training" / "ppo"
 LATEST_PPO_CHECKPOINT = PPO_RUNS / "latest.pt"
 DEFAULT_LONGITUDINAL_GAIN = 1.15
 
 _LOOKAHEAD_METERS = (2.0, 5.0, 10.0, 15.0, 25.0, 50.0, 100.0, 200.0, 400.0)
+# _LOOKAHEAD_METERS = powerspace(0.0, 400.0, 20, exponent=2.0)
 PPO_FEATURES = 8 + 4 * len(_LOOKAHEAD_METERS)
 _PPO_CHECKPOINT_VERSION = 3
 

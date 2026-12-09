@@ -1,6 +1,7 @@
 from math import pi, sqrt
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from tensordict import TensorDictBase
@@ -8,7 +9,7 @@ from torch import Tensor
 
 from ai_racing.controllers import StanleyController
 from ai_racing.simulation import CenterlineReference, CenterlineSimulation, PointMass
-from ai_racing.simulation.rollout import record_rollout
+from ai_racing.simulation.rollout import record_rollout, save_rollout_csv
 from ai_racing.tracks import circle, load_csv, load_racing_line
 
 
@@ -31,7 +32,7 @@ def test_rollout_records_applied_acceleration_in_the_vehicle_frame() -> None:
     torch.testing.assert_close(applied, expected.expand_as(applied))
 
 
-def test_control_trace_records_ticks_between_physics_samples() -> None:
+def test_control_trace_records_ticks_between_physics_samples(tmp_path: Path) -> None:
     track = circle(radius=30)
     vehicle = PointMass(dt=0.04)
     controller = ConstantForceController(mass=vehicle.mass)
@@ -45,6 +46,19 @@ def test_control_trace_records_ticks_between_physics_samples() -> None:
     control_distance = (positions[1] - positions[0]).norm()
     physics_distance = (torch.from_numpy(rollout.position[1]) - positions[0]).norm()
     assert 0 < control_distance < physics_distance
+
+    save_rollout_csv(tmp_path, rollout)
+    telemetry = np.genfromtxt(tmp_path / "telemetry.csv", delimiter=",", names=True)
+    controls = np.genfromtxt(tmp_path / "controls.csv", delimiter=",", names=True)
+    np.testing.assert_allclose(telemetry["time_s"], [0, .04, .08, .12, .16])
+    np.testing.assert_allclose(telemetry["ax_mps2"][:-1], rollout.acceleration[:, 0])
+    assert np.isnan(telemetry["ax_mps2"][-1])
+    assert np.isnan(telemetry["ay_mps2"][-1])
+    np.testing.assert_allclose(controls["time_s"], [0, .03, .06, .09, .12, .15])
+    np.testing.assert_allclose(controls["requested_fx_n"], 12000)
+    np.testing.assert_allclose(controls["requested_fy_n"], -24000)
+    np.testing.assert_allclose(controls["applied_fx_n"], 12000 / sqrt(2))
+    np.testing.assert_allclose(controls["applied_fy_n"], -24000 / sqrt(2))
 
 
 def test_records_lap_time_from_progress_crossing() -> None:

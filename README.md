@@ -278,10 +278,18 @@ the target speed profile. `--speed` selects a constant target instead, and
 geometry-only references default to 18 m/s.
 [Bundled racing line provenance](data/tracks/README.md)
 
-Each run saves `metrics.json` with lap times, speed and tracking errors,
-`plots.png` with the driven path and telemetry, and `rollout.mp4` with the
-overhead camera and synchronized telemetry. The camera follows the vehicle
-with a little room ahead. Use `--camera-width 90` for a tighter view than
+Each run saves `metrics.json` with lap times, speed and tracking errors.
+`telemetry.csv` records position, speed, reference speed, progress, cross-track
+error, and acceleration at the physics ticks. Acceleration describes the
+interval starting at that row, so the final sample leaves those fields empty.
+`controls.csv` records longitudinal and lateral forces in newtons at the
+control ticks. Requested forces include the PPO gain and clipping. Applied
+forces include the vehicle's traction limit. Both CSVs are available with
+`--no-render`.
+
+Rendering saves `plots.png` with the driven path and telemetry, and
+`rollout.mp4` with the overhead camera and synchronized telemetry. The camera
+follows the vehicle with a little room ahead. Use `--camera-width 90` for a tighter view than
 the default 140 m. The video plots actual and target speed, longitudinal and
 lateral acceleration, and signed cross-track error. Acceleration is measured
 from the velocity change during each physics interval and expressed in the

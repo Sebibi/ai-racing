@@ -140,7 +140,7 @@ class CenterlineSimulation:
     def step(
         self, state: TensorDictBase, *, on_control: Callable[[float, TensorDictBase], None] | None = None,
     ) -> TensorDict:
-        """Advance one physics period and optionally report control inputs and their time offsets."""
+        """Advance one physics period and report observations and requested forces at control ticks."""
         if self._physics_ticks == self._control_ticks:
             return self.reference.advance(self.vehicle, state, self._control(state, on_control, 0.0))
 
@@ -164,6 +164,7 @@ class CenterlineSimulation:
     ) -> Tensor:
         reference = self.reference.sample(state["station"])
         observation = state.exclude("_held_force", "_control_phase").set("reference", reference)
+        force = self.controller.step(observation)
         if on_control is not None:
-            on_control(offset, observation)
-        return self.controller.step(observation)
+            on_control(offset, observation.set("requested_force", force))
+        return force
