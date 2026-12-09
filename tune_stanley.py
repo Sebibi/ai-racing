@@ -33,7 +33,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--track", help="Preset, bundled circuit, or track CSV. Defaults to the saved track or Spielberg.")
     parser.add_argument("--vehicle", choices=POINT_MASS_MODELS, help="Defaults to the saved model or point_mass.")
     parser.add_argument("--mass", type=float, help="Vehicle mass in kg.")
-    parser.add_argument("--max-fx", type=float, help="Longitudinal force limit in N.")
+    parser.add_argument("--max-fx", type=float, help="Forward force limit in N.")
+    parser.add_argument(
+        "--min-fx", type=float, help="Braking force limit in N (negative, defaults to saved value or -max-fx).",
+    )
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
     parser.add_argument("--racing-line", type=Path, help="Saved plan directory or racing-line CSV. Defaults to the centerline.")
     parser.add_argument("--speed", type=float, help="Starting speed in m/s. Defaults to the reference speed at the lap origin.")
@@ -80,8 +83,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError(f"Unknown vehicle model {args.vehicle!r}.")
         args.mass = args.mass if args.mass is not None else saved_vehicle.get("mass_kg", defaults.mass)
         args.max_fx = args.max_fx if args.max_fx is not None else saved_vehicle.get("max_fx_n", defaults.max_fx)
+        args.min_fx = args.min_fx if args.min_fx is not None else saved_vehicle.get("min_fx_n")
         args.max_fy = args.max_fy if args.max_fy is not None else saved_vehicle.get("max_fy_n", defaults.max_fy)
-        vehicle = POINT_MASS_MODELS[args.vehicle](mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy, dt=args.physics_dt)
+        vehicle = POINT_MASS_MODELS[args.vehicle](
+            mass=args.mass, max_fx=args.max_fx, min_fx=args.min_fx, max_fy=args.max_fy, dt=args.physics_dt,
+        )
+        args.min_fx = vehicle.min_fx
         if args.max_seconds is None:
             args.max_seconds = 3 * reference.nominal_lap_time
         if args.output_dir is not None and args.output_dir.exists():

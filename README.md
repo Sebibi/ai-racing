@@ -229,12 +229,19 @@ uv run --locked python -m ai_racing.simulation.run_centerline \
 velocity direction and is retained at standstill. The action is the local
 force vector `[Fx, Fy]` in newtons, with positive values forward and left.
 Commands outside the traction ellipse are scaled in the same direction
-until `(Fx / max_fx)^2 + (Fy / max_fy)^2 = 1`.
+until `(Fx / fx_limit)^2 + (Fy / max_fy)^2 = 1`, where `fx_limit` is
+`max_fx` for forward force and `abs(min_fx)` for braking. The
+`realistic_point_mass` model uses the same axis limits with its rounded
+traction curve.
 
-The F1-scale starting configuration uses an 800 kg mass, a 12 kN longitudinal
-limit, a 24 kN lateral limit, and a 100 ms physics time step. The force limits are fixed
-model parameters, and the Stanley controller uses a 3.4 m effective wheelbase.
-Override the mass and force limits with `--mass`, `--max-fx`, and `--max-fy`.
+The F1-scale starting configuration uses an 800 kg mass, longitudinal limits
+of -12 and +12 kN, a 24 kN lateral limit, and a 100 ms physics time step.
+Override the force limits with `--min-fx`, `--max-fx`, and `--max-fy`, or
+set `min_fx`, `max_fx`, and `max_fy` under `shared` in YAML. For example,
+`--max-fx 12000 --min-fx -18000` allows 12 kN of drive and 18 kN of braking.
+When no braking limit is configured or loaded from a saved run, it defaults
+to `-max_fx`. The mass is configurable with `--mass`, and the Stanley
+controller uses a 3.4 m effective wheelbase.
 [F1 dimensional reference](https://corp.formula1.com/f1-2026-regulations-terminology-update/)
 
 The centerline reference supplies XY position, yaw in radians, signed
@@ -276,7 +283,8 @@ cross-track error, and `--control-smoothing` times the integral of squared
 normalized force rates. The defaults are 3 s/m and 0.05 s², respectively. Use
 `--control-smoothing 0` to score lap time and tracking error alone.
 The smoothing metric compares consecutive applied forces at controller ticks
-before the finish, with each force component normalized by its vehicle limit.
+before the finish, with each force component scaled by the largest force
+magnitude on its axis.
 Lap time is interpolated at the finish, and tracking error is measured through
 the first physics sample across the line. Trials that time out retain their
 partial progress and metrics. Only finishers qualify for the checkpoint.

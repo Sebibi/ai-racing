@@ -44,7 +44,8 @@ def _train_ppo() -> int:
     training_defaults = asdict(PPOTraining())
     defaults = {
         "track": "spielberg", "vehicle": "point_mass", "mass": vehicle_defaults.mass,
-        "max_fx": vehicle_defaults.max_fx, "max_fy": vehicle_defaults.max_fy, "physics_dt": vehicle_defaults.dt,
+        "max_fx": vehicle_defaults.max_fx, "min_fx": None, "max_fy": vehicle_defaults.max_fy,
+        "physics_dt": vehicle_defaults.dt,
         "controller_dt": CenterlineSimulation.DEFAULT_CONTROLLER_DT, "start_speed": 18.0, "episode_seconds": 300.0,
         "command_smoothing": RacingEnv.DEFAULT_COMMAND_SMOOTHING, "num_envs": 64, "hidden_size": 64,
         "longitudinal_gain": DEFAULT_LONGITUDINAL_GAIN,
@@ -58,7 +59,10 @@ def _train_ppo() -> int:
     parser.add_argument("--checkpoint", type=Path, help="Continue training from this PPO checkpoint.")
     parser.add_argument("--vehicle", choices=POINT_MASS_MODELS)
     parser.add_argument("--mass", type=float, help="Vehicle mass in kg.")
-    parser.add_argument("--max-fx", type=float, help="Longitudinal force limit in N.")
+    parser.add_argument("--max-fx", type=float, help="Forward force limit in N.")
+    parser.add_argument(
+        "--min-fx", type=float, help="Braking force limit in N (negative, defaults to saved value or -max-fx).",
+    )
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
     parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
     parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
@@ -142,8 +146,9 @@ def _train_ppo() -> int:
 
         track = load_track(args.track).to(device=device, dtype=torch.float32)
         vehicle = POINT_MASS_MODELS[args.vehicle](
-            mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy, dt=args.physics_dt,
+            mass=args.mass, max_fx=args.max_fx, min_fx=args.min_fx, max_fy=args.max_fy, dt=args.physics_dt,
         )
+        args.min_fx = vehicle.min_fx
         env = RacingEnv(
             track, vehicle, num_envs=args.num_envs, controller_dt=args.controller_dt,
             start_speed=args.start_speed, episode_seconds=args.episode_seconds,
@@ -165,7 +170,8 @@ def _train_ppo() -> int:
             "total_frames": frames_per_batch * settings.updates + (resume_state["frames"] if resume_state else 0),
         }
         controller = PPOController(
-            track, vehicle.max_fx, vehicle.max_fy, hidden_size=args.hidden_size, configuration=configuration,
+            track, vehicle.max_fx, vehicle.max_fy, min_fx=vehicle.min_fx,
+            hidden_size=args.hidden_size, configuration=configuration,
         )
         if saved is not None:
             controller.restore(saved, configuration=configuration)

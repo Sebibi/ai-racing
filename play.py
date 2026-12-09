@@ -39,7 +39,10 @@ def main() -> int:
     parser.add_argument("--controller", choices=["stanley", "ppo"], default="stanley")
     parser.add_argument("--vehicle", choices=POINT_MASS_MODELS, help="Defaults to the saved model or point_mass.")
     parser.add_argument("--mass", type=float, help="Vehicle mass in kg.")
-    parser.add_argument("--max-fx", type=float, help="Longitudinal force limit in N.")
+    parser.add_argument("--max-fx", type=float, help="Forward force limit in N.")
+    parser.add_argument(
+        "--min-fx", type=float, help="Braking force limit in N (negative, defaults to saved value or -max-fx).",
+    )
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
     parser.add_argument(
         "--longitudinal-gain", type=float,
@@ -143,6 +146,9 @@ def main() -> int:
             max_fx=args.max_fx if args.max_fx is not None else training.get(
                 "max_fx", vehicle_settings.get("max_fx_n", defaults.max_fx),
             ),
+            min_fx=args.min_fx if args.min_fx is not None else training.get(
+                "min_fx", vehicle_settings.get("min_fx_n"),
+            ),
             max_fy=args.max_fy if args.max_fy is not None else training.get(
                 "max_fy", vehicle_settings.get("max_fy_n", defaults.max_fy),
             ),
@@ -152,7 +158,7 @@ def main() -> int:
             controller.mass = vehicle.mass
         else:
             controller = PPOController(
-                track, vehicle.max_fx, vehicle.max_fy, hidden_size=ppo_checkpoint["hidden_size"],
+                track, vehicle.max_fx, vehicle.max_fy, min_fx=vehicle.min_fx, hidden_size=ppo_checkpoint["hidden_size"],
             )
             controller.restore(
                 ppo_checkpoint, configuration={**training, "longitudinal_gain": args.longitudinal_gain},
@@ -177,7 +183,7 @@ def main() -> int:
             parser.error(str(exc))
 
     save_run_config(
-        output, "play", args, mass=vehicle.mass, max_fx=vehicle.max_fx, max_fy=vehicle.max_fy,
+        output, "play", args, mass=vehicle.mass, max_fx=vehicle.max_fx, min_fx=vehicle.min_fx, max_fy=vehicle.max_fy,
         physics_dt=vehicle.dt, controller_dt=simulation.controller_dt, racing_line=line_file,
     )
     logger.info(
@@ -200,6 +206,7 @@ def main() -> int:
         "checkpoint": str(args.checkpoint) if args.checkpoint else None,
         "vehicle_mass_kg": vehicle.mass,
         "max_fx_n": vehicle.max_fx,
+        "min_fx_n": vehicle.min_fx,
         "max_fy_n": vehicle.max_fy,
         "start_speed_mps": float(rollout.speed[0]),
         "longitudinal_gain": args.longitudinal_gain,

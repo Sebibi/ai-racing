@@ -279,21 +279,22 @@ def _add_minimap(
 def add_traction_envelope(
     plot: pg.PlotItem, limits: tuple[float, float], acceleration: np.ndarray, envelope: np.ndarray | None
 ) -> None:
-    max_ax, max_ay = limits
     plot.setAspectLocked()
     plot.setLabel("bottom", "ay", units="m/s²")
     plot.setLabel("left", "ax", units="m/s²")
     plot.showGrid(x=True, y=True, alpha=0.18)
     if envelope is None:
+        max_ax, max_ay = limits
         angles = np.linspace(0, 2 * np.pi, 181)
         ax, ay = max_ax * np.cos(angles), max_ay * np.sin(angles)
     else:
         ax, ay = envelope.T
     plot.plot(ay, ax, pen=pg.mkPen("#b3c6d9", width=2), antialias=True, name="Traction limit")
-    observed_ax, observed_ay = map(float, np.abs(acceleration).max(axis=0))
-    span_x = max(max_ay, observed_ay)
-    span_y = max(max_ax, observed_ax)
-    plot.setRange(xRange=(-span_x, span_x), yRange=(-span_y, span_y), padding=0.08)
+    observed_ay = float(np.abs(acceleration[:, 1]).max())
+    span_x = max(float(np.abs(ay).max()), observed_ay)
+    min_ax = min(float(ax.min()), float(acceleration[:, 0].min()))
+    max_ax = max(float(ax.max()), float(acceleration[:, 0].max()))
+    plot.setRange(xRange=(-span_x, span_x), yRange=(min_ax, max_ax), padding=0.08)
 
 
 def _car_marker() -> QtWidgets.QGraphicsPathItem:

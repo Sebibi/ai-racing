@@ -34,7 +34,8 @@ def main() -> int:
         help="Controller update period in seconds.",
     )
     parser.add_argument("--mass", type=float, default=defaults.mass, help="Vehicle mass in kg.")
-    parser.add_argument("--max-fx", type=float, default=defaults.max_fx, help="Longitudinal force limit in N.")
+    parser.add_argument("--max-fx", type=float, default=defaults.max_fx, help="Forward force limit in N.")
+    parser.add_argument("--min-fx", type=float, help="Braking force limit in N (negative, defaults to -max-fx).")
     parser.add_argument("--max-fy", type=float, default=defaults.max_fy, help="Lateral force limit in N.")
     parser.add_argument(
         "--plot", action="store_true", help="Show the first vehicle's path after the rollout."
@@ -50,7 +51,7 @@ def main() -> int:
         device = resolve_device(args.device)
         track = presets[args.track]() if args.track in presets else load_csv(args.track)
         track.to(device=device, dtype=torch.float32)
-        vehicle = PointMass(mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy, dt=args.physics_dt)
+        vehicle = PointMass(mass=args.mass, max_fx=args.max_fx, min_fx=args.min_fx, max_fy=args.max_fy, dt=args.physics_dt)
         reference = CenterlineReference(track, args.speed)
         simulation = CenterlineSimulation(
             vehicle, StanleyController(mass=vehicle.mass), reference, controller_dt=args.controller_dt

@@ -124,7 +124,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     (plan_dir / "summary.json").write_text(json.dumps({"format": PLAN_FORMAT, "track": "oval"}), encoding="utf-8")
     config = tmp_path / "config.yaml"
     config.write_text(
-        "shared:\n  mass: 900\ntrain:\n  racing_line: plan\n  reset_speed_reduction: 10\n"
+        "shared:\n  mass: 900\n  min_fx: -18000\ntrain:\n  racing_line: plan\n  reset_speed_reduction: 10\n"
         "  hidden_size: 8\n  command_smoothing: 0.2\n",
         encoding="utf-8",
     )
@@ -166,6 +166,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert (train_output / "config.yaml").read_bytes() == config.read_bytes()
     train_settings = yaml.safe_load((train_output / "resolved_config.yaml").read_text(encoding="utf-8"))["train"]
     assert train_settings["mass"] == 750
+    assert train_settings["min_fx"] == -18000
     assert train_settings["updates"] == 1
     assert train_settings["hidden_size"] == 8
     assert train_settings["device"] == "cpu"
@@ -180,6 +181,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert metrics["ppo/kl"] > 0
     assert metrics["ppo/learning_rate"] == saved["training"]["optimizer"]["param_groups"][0]["lr"]
     assert saved["configuration"]["num_mini_batches"] == 2
+    assert saved["configuration"]["min_fx"] == -18000
     assert saved["configuration"]["device"] == "cpu"
     assert saved["configuration"]["command_smoothing"] == 0.2
     assert saved["configuration"]["longitudinal_gain"] == 1.15
@@ -208,6 +210,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert settings["track"] == "oval"
     assert settings["vehicle"] == "realistic_point_mass"
     assert settings["vehicle_mass_kg"] == 750
+    assert settings["min_fx_n"] == -18000
     assert settings["physics_dt_s"] == 0.02
     assert settings["controller_dt_s"] == 0.03
     assert settings["num_laps"] == 1
@@ -227,6 +230,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     legacy = tmp_path / "legacy.pt"
     controller.configuration.pop("num_mini_batches")
     controller.configuration.pop("longitudinal_gain")
+    controller.configuration.pop("min_fx")
     controller.configuration["minibatch_size"] = 4
     controller.save(legacy)
     controller.load(legacy)
@@ -251,6 +255,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         assert continued["configuration"]["track"] == "oval"
         assert continued["configuration"]["mass"] == mass
         assert continued["configuration"]["num_mini_batches"] == 2
+        assert continued["configuration"]["min_fx"] == (-18000 if name == "resumed" else -12000)
         assert continued["configuration"]["longitudinal_gain"] == (1.15 if name == "resumed" else 1.0)
         assert continued["training"]["frames"] == 16
         optimizer = continued["training"]["optimizer"]

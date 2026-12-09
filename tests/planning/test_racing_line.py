@@ -30,17 +30,16 @@ def test_circle_lap_matches_point_mass_solution() -> None:
 
 def test_exported_oval_plan_supplies_a_periodic_speed_profile(tmp_path: Path) -> None:
     track = oval(semi_major=65, semi_minor=35, track_width=8, samples=48)
-    vehicle = PointMass()
+    vehicle = PointMass(min_fx=-7000)
     plan = plan_racing_line(track, vehicle, mesh_step=4, max_speed=45)
     fields = dict(zip(PLAN_COLUMNS, plan.samples.T, strict=True))
     path = tmp_path / "racing_line.csv"
     np.savetxt(path, plan.samples, delimiter=",", header=",".join(PLAN_COLUMNS), comments="")
     reference = CenterlineReference(track, None, racing_line=load_racing_line(path))
 
-    grip = np.hypot(
-        fields["ax_mps2"] * vehicle.mass / vehicle.max_fx,
-        fields["ay_mps2"] * vehicle.mass / vehicle.max_fy,
-    )
+    fx = fields["ax_mps2"] * vehicle.mass
+    fx_limit = np.where(fx < 0, -vehicle.min_fx, vehicle.max_fx)
+    grip = np.hypot(fx / fx_limit, fields["ay_mps2"] * vehicle.mass / vehicle.max_fy)
     assert grip.max() <= 1 + 1e-6
     assert np.ptp(fields["speed_mps"]) > 5
     assert fields["speed_mps"].max() <= 45 + 1e-5
@@ -80,16 +79,20 @@ def test_realistic_traction_has_finite_symbolic_derivatives_on_axes() -> None:
         assert all(np.isfinite(value.full()).all() for value in derivatives(force))
 
 
-def test_realistic_plan_respects_traction_between_mesh_nodes() -> None:
-    vehicle = RealisticPointMass()
+@pytest.mark.parametrize("min_fx", [None, -21000])
+def test_realistic_plan_respects_traction_between_mesh_nodes(min_fx: float | None) -> None:
+    vehicle = RealisticPointMass(min_fx=min_fx)
     track = oval(semi_major=30, semi_minor=20, track_width=6, samples=24)
     plan = plan_racing_line(track, vehicle, mesh_step=4)
 
-    forces = plan.samples[::4, 5:7] * vehicle.mass / [vehicle.max_fx, vehicle.max_fy]
+    forces = plan.samples[::4, 5:7] * vehicle.mass
     next_forces = np.roll(forces, -1, axis=0)
     fractions = np.linspace(0, 1, 101)[None, :, None]
     interpolated = (1 - fractions) * forces[:, None, :] + fractions * next_forces[:, None, :]
-    utilization = vehicle.traction_utilization(interpolated[..., 0], interpolated[..., 1])
+    fx, fy = interpolated[..., 0], interpolated[..., 1]
+    fx_limit = np.where(fx < 0, -vehicle.min_fx, vehicle.max_fx)
+    utilization = vehicle.traction_utilization(fx / fx_limit, fy / vehicle.max_fy)
     assert plan.solver_status == "Solve_Succeeded"
-    assert np.abs(forces[:, 0]).max() > 0.01
+    assert fx.min() < -0.01 * abs(vehicle.min_fx)
+    assert fx.max() > 0.01 * vehicle.max_fx
     assert 0.99 < utilization.max() <= 1 + 1e-7

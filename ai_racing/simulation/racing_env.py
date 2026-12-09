@@ -11,6 +11,7 @@ from ai_racing.controllers.ppo import (
     PPO_FEATURES,
     RacingFeatures,
     map_ppo_action,
+    ppo_force_scale,
     validate_longitudinal_gain,
 )
 from ai_racing.tracks import Track
@@ -54,6 +55,10 @@ class RacingEnv(EnvBase):
         self.max_steps = math.ceil(episode_seconds / controller_dt)
         self.register_buffer("lap_length", length)
         self.register_buffer("force_scale", length.new_tensor((vehicle.max_fx, vehicle.max_fy)))
+        braking_scale = (
+            length.new_tensor((-vehicle.min_fx, vehicle.max_fy)) if vehicle.min_fx != -vehicle.max_fx else None
+        )
+        self.register_buffer("_braking_scale", braking_scale, persistent=False)
         self._control_ticks, self._physics_ticks = period_ticks(controller_dt, vehicle.dt)
         self._physics_phase = 0
         self._rng: torch.Generator | None = None
@@ -149,7 +154,7 @@ class RacingEnv(EnvBase):
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
         # PPO uses the sampled action from the rollout for its log-probability ratio.
         command = map_ppo_action(tensordict["action"], self.longitudinal_gain)
-        force = command * self.force_scale
+        force = command * ppo_force_scale(command, self.force_scale, self._braking_scale)
         state = tensordict
         for ticks, _ in split_ticks(self._control_ticks, self._physics_ticks, self._physics_phase):
             dt = self.vehicle.dt * (ticks / self._physics_ticks)

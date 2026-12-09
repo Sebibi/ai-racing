@@ -40,7 +40,8 @@ def main() -> int:
     )
     parser.add_argument("--vehicle", choices=POINT_MASS_MODELS, default="point_mass")
     parser.add_argument("--mass", type=float, default=defaults.mass, help="Vehicle mass in kg.")
-    parser.add_argument("--max-fx", type=float, default=defaults.max_fx, help="Longitudinal force limit in N.")
+    parser.add_argument("--max-fx", type=float, default=defaults.max_fx, help="Forward force limit in N.")
+    parser.add_argument("--min-fx", type=float, help="Braking force limit in N (negative, defaults to -max-fx).")
     parser.add_argument("--max-fy", type=float, default=defaults.max_fy, help="Lateral force limit in N.")
     parser.add_argument("--output-dir", type=Path, help="New result directory under runs/planning by default.")
     parser.add_argument(
@@ -52,7 +53,9 @@ def main() -> int:
     configure_logging()
     try:
         track = load_track(args.track)
-        vehicle = POINT_MASS_MODELS[args.vehicle](mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy)
+        vehicle = POINT_MASS_MODELS[args.vehicle](
+            mass=args.mass, max_fx=args.max_fx, min_fx=args.min_fx, max_fy=args.max_fy,
+        )
         logger.info("Optimizing one lap of %s", args.track)
         plan = plan_racing_line(
             track,
@@ -77,7 +80,7 @@ def main() -> int:
         output = args.output_dir
         output.mkdir(parents=True)
 
-    save_run_config(output, "plan", args)
+    save_run_config(output, "plan", args, min_fx=vehicle.min_fx)
     track_path = Path(args.track)
     summary = {
         "format": PLAN_FORMAT,
@@ -86,6 +89,7 @@ def main() -> int:
             "model": args.vehicle,
             "mass_kg": vehicle.mass,
             "max_fx_n": vehicle.max_fx,
+            "min_fx_n": vehicle.min_fx,
             "max_fy_n": vehicle.max_fy,
         },
         "lap_time_s": plan.lap_time,

@@ -61,8 +61,8 @@ def plan_racing_line(
     """Solve a periodic spatial Hermite–Simpson collocation problem with IPOPT.
 
     Station follows the track centerline spline. The states are lateral
-    offset, heading error, and speed. Controls are the two force components
-    normalized by the point mass's traction limits.
+    offset, heading error, and speed. Controls are physical force components
+    scaled by the largest force magnitude on each axis.
 
     Control smoothing weights the integral of squared control rates in time.
     The weight is in seconds squared. Zero gives a pure lap-time objective.
@@ -103,8 +103,11 @@ def plan_racing_line(
     if np.any(geometry.lower >= geometry.upper):
         raise ValueError("The requested margin closes the drivable corridor.")
 
+    ax_min = vehicle.min_fx / vehicle.mass
     ax_max = vehicle.max_fx / vehicle.mass
+    ax_scale = max(ax_max, -ax_min)
     ay_max = vehicle.max_fy / vehicle.mass
+    drive_ratio, brake_ratio = ax_scale / ax_max, ax_scale / -ax_min
     opti = ca.Opti()
     state = opti.variable(3, count)
     control = opti.variable(2, count)
@@ -122,7 +125,7 @@ def plan_racing_line(
         rate = ca.vertcat(
             speed * ca.sin(error) * time_rate / _OFFSET_SCALE,
             ay_max * u[1, :] / speed * time_rate - metric * kappa,
-            ax_max * u[0, :] * time_rate / _SPEED_SCALE,
+            ax_scale * u[0, :] * time_rate / _SPEED_SCALE,
         )
         return rate, time_rate
 
@@ -152,11 +155,17 @@ def plan_racing_line(
     if traction_curvature < 0:
         # Over a linear control subinterval, the curvature bound caps how
         # far utilization can rise above the chord between its endpoints.
-        control_step = control_delta * _FRACTIONS[1]
+        # At Fx = 0 the utilization and its first derivative agree on both sides.
+        control_step = _FRACTIONS[1] * ca.vertcat(
+            max(drive_ratio, brake_ratio) * control_delta[0, :], control_delta[1, :],
+        )
         traction_margin = -traction_curvature * ca.sum1(control_step**2) / 8
         traction_controls = (*controls, next_control)
     for u in traction_controls:
-        opti.subject_to(vehicle.traction_utilization(u[0, :], u[1, :]) + traction_margin <= 1)
+        fx = u[0, :]
+        if drive_ratio != brake_ratio:
+            fx = ca.if_else(fx < 0, brake_ratio, drive_ratio) * fx
+        opti.subject_to(vehicle.traction_utilization(fx, u[1, :]) + traction_margin <= 1)
     heading_bound = math.acos(0.1)
     for index, x in enumerate(states):
         offset = x[0, :] * _OFFSET_SCALE
@@ -181,7 +190,7 @@ def plan_racing_line(
         objective += control_smoothing * slew_cost
     opti.minimize(objective)
     seed_speed, seed_control = _centerline_seed(
-        steps, node_scale, geometry.curvature, ax_max, ay_max, max_speed
+        steps, node_scale, geometry.curvature, ax_min, ax_max, ax_scale, ay_max, max_speed
     )
     opti.set_initial(state, np.vstack((np.zeros((2, count)), seed_speed / _SPEED_SCALE)))
     opti.set_initial(control, seed_control)
@@ -202,7 +211,7 @@ def plan_racing_line(
         optimized[..., 2].ravel() * _SPEED_SCALE,
         stations.ravel(),
         np.arctan2(np.sin(yaw), np.cos(yaw)).ravel(),
-        forces[..., 0].ravel() * ax_max,
+        forces[..., 0].ravel() * ax_scale,
         forces[..., 1].ravel() * ay_max,
         offset.ravel(),
         geometry.center.reshape(-1, 2),
@@ -243,7 +252,9 @@ def _centerline_seed(
     steps: NDArray,
     scale: NDArray,
     curvature: NDArray,
+    ax_min: float,
     ax_max: float,
+    ax_scale: float,
     ay_max: float,
     max_speed: float | None,
 ) -> tuple[NDArray, NDArray]:
@@ -253,6 +264,7 @@ def _centerline_seed(
     speed_squared = np.minimum(speed_limit**2, 0.70 * ay_max / np.maximum(node_peak, 1e-9))
     distance = steps * (scale + np.roll(scale, -1)) / 2
     acceleration_budget = ax_max * distance
+    braking_budget = -ax_min * distance
     count = len(steps)
     # Start on the centerline with a speed profile that reserves grip for braking.
     for i in range(2 * count):
@@ -263,8 +275,8 @@ def _centerline_seed(
     for i in reversed(range(2 * count)):
         current, following = i % count, (i + 1) % count
         speed_squared[current] = min(
-            speed_squared[current], speed_squared[following] + acceleration_budget[current]
+            speed_squared[current], speed_squared[following] + braking_budget[current]
         )
     ax = (np.roll(speed_squared, -1) - speed_squared) / (2 * distance)
     ay = speed_squared * curvature[:, 0]
-    return np.sqrt(speed_squared), np.vstack(((ax + np.roll(ax, 1)) / (2 * ax_max), ay / ay_max))
+    return np.sqrt(speed_squared), np.vstack(((ax + np.roll(ax, 1)) / (2 * ax_scale), ay / ay_max))

@@ -15,22 +15,37 @@ class PointMass:
         *,
         mass: float = 800.0,
         max_fx: float = 12_000.0,
+        min_fx: float | None = None,
         max_fy: float = 24_000.0,
         dt: float = 0.1,
     ) -> None:
-        """Set mass in kg, force limits in N, and time step in seconds."""
+        """Set mass in kg, signed force limits in N, and time step in seconds."""
         for name, value in (("mass", mass), ("max_fx", max_fx), ("max_fy", max_fy), ("dt", dt)):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive.")
+        if min_fx is None:
+            min_fx = -max_fx
+        if not math.isfinite(min_fx) or min_fx >= 0:
+            raise ValueError("min_fx must be finite and negative.")
         self.mass = mass
         self.max_fx = max_fx
+        self.min_fx = min_fx
         self.max_fy = max_fy
         self.dt = dt
 
+    def _normalize_force(self, force: Tensor) -> tuple[Tensor, Tensor]:
+        fx, fy = force.unbind(dim=-1)
+        return fx / self._longitudinal_limit(fx), fy / self.max_fy
+
+    def _longitudinal_limit(self, fx: Tensor) -> float | Tensor:
+        if self.min_fx == -self.max_fx:
+            return self.max_fx
+        return torch.where(fx < 0, fx.new_full((), -self.min_fx), self.max_fx)
+
     def limit_force(self, force: Tensor) -> Tensor:
         """Project a force onto the ellipse by scaling both components together."""
-        fx, fy = force.unbind(dim=-1)
-        utilization_sq = self.traction_utilization(fx / self.max_fx, fy / self.max_fy)
+        fx, fy = self._normalize_force(force)
+        utilization_sq = self.traction_utilization(fx, fy)
         scale = utilization_sq.clamp_min(1).rsqrt()
         return force * scale[..., None]
 
@@ -40,7 +55,8 @@ class PointMass:
 
     def acceleration_envelope(self, angles: Tensor) -> Tensor:
         """Sample the acceleration boundary along normalized force directions."""
-        forces = 2 * torch.stack((self.max_fx * angles.cos(), self.max_fy * angles.sin()), dim=-1)
+        fx, fy = angles.cos(), angles.sin()
+        forces = 2 * torch.stack((fx * self._longitudinal_limit(fx), fy * self.max_fy), dim=-1)
         return self.limit_force(forces) / self.mass
 
     def step(
@@ -117,8 +133,7 @@ class RealisticPointMass(PointMass):
 
     def limit_force(self, force: Tensor) -> Tensor:
         """Scale infeasible forces along their ray to the traction boundary."""
-        fx, fy = force.unbind(dim=-1)
-        fx, fy = fx / self.max_fx, fy / self.max_fy
+        fx, fy = self._normalize_force(force)
         feasible = self.traction_utilization(fx, fy) <= 1
         axis_scale = torch.maximum(fx.abs(), fy.abs()).clamp_min(1).reciprocal()
         fx, fy = fx * axis_scale, fy * axis_scale

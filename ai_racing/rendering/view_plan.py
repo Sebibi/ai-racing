@@ -69,7 +69,8 @@ def main() -> int:
     grip.addLegend()
     settings = summary["vehicle"]
     vehicle = POINT_MASS_MODELS[settings.get("model", "point_mass")](
-        mass=settings["mass_kg"], max_fx=settings["max_fx_n"], max_fy=settings["max_fy_n"],
+        mass=settings["mass_kg"], max_fx=settings["max_fx_n"],
+        min_fx=settings.get("min_fx_n"), max_fy=settings["max_fy_n"],
     )
     ax, ay = vehicle.acceleration_envelope(torch.linspace(0, 2 * np.pi, 361)).numpy().T
     grip.plot(

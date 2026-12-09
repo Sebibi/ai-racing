@@ -40,6 +40,13 @@ def map_ppo_action(action: Tensor, longitudinal_gain: float) -> Tensor:
     return torch.stack(((fx * longitudinal_gain).clamp(-1, 1), fy), dim=-1)
 
 
+def ppo_force_scale(force_or_command: Tensor, forward_scale: Tensor, braking_scale: Tensor | None) -> Tensor:
+    """Select the physical scale for a signed PPO force or command."""
+    if braking_scale is None:
+        return forward_scale
+    return torch.where(force_or_command[..., :1] < 0, braking_scale, forward_scale)
+
+
 class _TanhNormal(TransformedDistribution):
     """Fixed unit bounds avoid per-call bound checks on the rollout device."""
 
@@ -139,11 +146,14 @@ class PPOController(Controller):
     """A bounded stochastic PPO actor with deterministic playback actions."""
 
     def __init__(
-        self, track: Track, max_fx: float, max_fy: float, *, hidden_size: int = 64,
+        self, track: Track, max_fx: float, max_fy: float, *, min_fx: float | None = None, hidden_size: int = 64,
         configuration: dict | None = None,
     ) -> None:
         self.features = RacingFeatures(track)
         self.force_scale = track.lap_length.new_tensor((max_fx, max_fy))
+        self._braking_scale = (
+            self.force_scale.new_tensor((-min_fx, max_fy)) if min_fx is not None and min_fx != -max_fx else None
+        )
         self.configuration = {"longitudinal_gain": DEFAULT_LONGITUDINAL_GAIN, **(configuration or {})}
         validate_longitudinal_gain(self.longitudinal_gain)
         self.hidden_size = hidden_size
@@ -171,11 +181,15 @@ class PPOController(Controller):
     @torch.no_grad()
     def step(self, observation: TensorDictBase) -> Tensor:
         previous_force = observation.get("previous_force")
-        previous_action = previous_force / self.force_scale if previous_force is not None else None
+        previous_action = (
+            previous_force / ppo_force_scale(previous_force, self.force_scale, self._braking_scale)
+            if previous_force is not None else None
+        )
         features, _, _ = self.features(observation, previous_action=previous_action)
         inputs = TensorDict({"observation": features}, observation.batch_size, device=features.device)
         action = self.actor.get_dist(inputs).deterministic_sample
-        return map_ppo_action(action, self.longitudinal_gain) * self.force_scale
+        command = map_ppo_action(action, self.longitudinal_gain)
+        return command * ppo_force_scale(command, self.force_scale, self._braking_scale)
 
     def save(self, path: Path, *, training: dict | None = None) -> None:
         checkpoint = {

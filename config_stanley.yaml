@@ -3,6 +3,7 @@ shared:
   vehicle: point_mass
   mass: 800.0
   max_fx: 12000.0
+  min_fx: -30000.0  # Negative braking limit in N. Null defaults to the saved value or -max_fx.
   max_fy: 24000.0
 
 plan:
@@ -15,7 +16,7 @@ plan:
   view: true
 
 train:
-  controller: ppo
+  controller: stanley
   device: auto  # Use auto to select CUDA when available.
   num_envs: 4096
   physics_dt: 0.1

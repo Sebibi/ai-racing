@@ -41,8 +41,9 @@ def evaluate_batch(
 ) -> list[StanleyTrialMetrics]:
     """Measure each vehicle from the lap origin through its first finish or time limit."""
     reference = simulation.reference
+    vehicle = simulation.vehicle
     length = reference.path.lap_length
-    dt = simulation.vehicle.dt
+    dt = vehicle.dt
     start_stations = length.new_zeros(batch_size)
     state = simulation.reset(start_stations)
     lap_time = torch.full_like(start_stations, torch.nan)
@@ -52,7 +53,7 @@ def evaluate_batch(
     control_slew_cost = torch.zeros_like(start_stations)
     sample_count = torch.ones_like(start_stations, dtype=torch.int64)  # The initial error is zero.
     valid = torch.ones_like(start_stations, dtype=torch.bool)
-    force_limits = length.new_tensor([simulation.vehicle.max_fx, simulation.vehicle.max_fy])
+    force_limits = length.new_tensor([max(vehicle.max_fx, -vehicle.min_fx), vehicle.max_fy])
     previous_force = None
     control_times, requested_forces = [], []
 
@@ -97,7 +98,7 @@ def evaluate_batch(
 
         if requested_forces:
             # Use applied forces at controller ticks, including ticks inside a physics step.
-            applied_force = simulation.vehicle.limit_force(torch.stack(requested_forces)) / force_limits
+            applied_force = vehicle.limit_force(torch.stack(requested_forces)) / force_limits
             if previous_force is None:
                 previous_force = applied_force[:1]
             force_change = applied_force.diff(dim=0, prepend=previous_force)

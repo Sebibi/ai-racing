@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 from torchrl.envs import check_env_specs
@@ -117,6 +119,28 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
 
     state = env.step(state.set("action", -action))["next"]
     torch.testing.assert_close(state[penalty_key], action.new_tensor([0.0, -0.85]))
+
+
+def test_ppo_training_and_playback_use_the_same_asymmetric_forces(monkeypatch: pytest.MonkeyPatch) -> None:
+    track = circle()
+    vehicle = PointMass(max_fx=10000, min_fx=-18000)
+    env = RacingEnv(track, vehicle, num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1)
+    controller = PPOController(track, vehicle.max_fx, vehicle.max_fy, min_fx=vehicle.min_fx, hidden_size=8)
+    state = env.reset()
+    command = state["position"].new_tensor([[1, 0], [-1, 0.25]])
+    expected_force = command.new_tensor([[10000, 0], [-18000, 0.25 * vehicle.max_fy]])
+
+    def distribution(inputs):
+        torch.testing.assert_close(inputs["observation"], state["observation"])
+        return SimpleNamespace(deterministic_sample=command)
+
+    monkeypatch.setattr(controller.actor, "get_dist", distribution)
+    force = controller.step(state)
+    torch.testing.assert_close(force, expected_force)
+    state = env.step(state.set("action", command))["next"]
+    torch.testing.assert_close(state["local_acceleration"], vehicle.limit_force(expected_force) / vehicle.mass)
+    playback_observation = state.exclude("previous_action").set("previous_force", force)
+    torch.testing.assert_close(controller.step(playback_observation), expected_force)
 
 
 @pytest.mark.parametrize(("physics_dt", "controller_dt", "control_steps", "physics_steps"), [

@@ -1,8 +1,9 @@
 shared:
   track: spielberg
-  vehicle: point_mass
+  vehicle: realistic_point_mass
   mass: 800.0
   max_fx: 12000.0
+  min_fx: -30000.0  # Negative braking limit in N. Null defaults to the saved value or -max_fx.
   max_fy: 24000.0
 
 plan:
