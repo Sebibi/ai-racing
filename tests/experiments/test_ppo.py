@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import yaml
 
 import play
 import train
@@ -31,7 +32,10 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
 ) -> None:
     latest = tmp_path / "latest.pt"
     config = tmp_path / "config.yaml"
-    config.write_text("shared:\n  track: oval\ntrain:\n  hidden_size: 8\n  command_smoothing: 0.2\n", encoding="utf-8")
+    config.write_text(
+        "shared:\n  track: oval\n  mass: 900\ntrain:\n  hidden_size: 8\n  command_smoothing: 0.2\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
     monkeypatch.setattr(play, "LATEST_PPO_CHECKPOINT", latest)
     monkeypatch.setattr(torch, "set_num_threads", lambda _: None)
@@ -62,7 +66,13 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     )]
     assert metrics["reward/command_smoothing"] < 0
     assert sum(terms) == pytest.approx(metrics["rollout/reward"], abs=1e-6)
-    assert latest.read_bytes() == (tmp_path / "train" / "policy.pt").read_bytes()
+    train_output = tmp_path / "train"
+    assert latest.read_bytes() == (train_output / "policy.pt").read_bytes()
+    assert (train_output / "config.yaml").read_bytes() == config.read_bytes()
+    train_settings = yaml.safe_load((train_output / "resolved_config.yaml").read_text(encoding="utf-8"))["train"]
+    assert train_settings["mass"] == 750
+    assert train_settings["updates"] == 1
+    assert train_settings["hidden_size"] == 8
 
     track = load_track("oval").to(dtype=torch.float32)
     controller = PPOController(track, 12000, 24000)
@@ -82,18 +92,27 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert (force.abs() <= controller.force_scale).all()
     torch.testing.assert_close(force, controller.step(observations), atol=0, rtol=0)
 
+    play_config = tmp_path / "play.yaml"
+    play_config.write_text("play:\n  controller: ppo\n  seconds: 1.0\n  render: true\n", encoding="utf-8")
+    play_output = tmp_path / "play"
     monkeypatch.setattr(sys, "argv", [
-        "play.py", "--controller", "ppo", "--seconds", ".12", "--no-render",
-        "--output-dir", str(tmp_path / "play"),
+        "play.py", "--config", str(play_config), "--seconds", ".12", "--no-render", "--output-dir", str(play_output),
     ])
     assert play.main() == 0
-    settings = json.loads((tmp_path / "play" / "metrics.json").read_text())["configuration"]
+    settings = json.loads((play_output / "metrics.json").read_text())["configuration"]
     assert settings["checkpoint"] == str(latest)
     assert settings["track"] == "oval"
     assert settings["vehicle"] == "realistic_point_mass"
     assert settings["vehicle_mass_kg"] == 750
     assert settings["physics_dt_s"] == 0.02
     assert settings["controller_dt_s"] == 0.03
+    assert (play_output / "config.yaml").read_bytes() == play_config.read_bytes()
+    play_settings = yaml.safe_load((play_output / "resolved_config.yaml").read_text(encoding="utf-8"))["play"]
+    assert play_settings["seconds"] == 0.12
+    assert play_settings["render"] is False
+    assert play_settings["checkpoint"] == str(latest)
+    assert play_settings["mass"] == 750
+    assert play_settings["controller_dt"] == 0.03
 
     legacy = tmp_path / "legacy.pt"
     controller.configuration.pop("num_mini_batches")
@@ -108,6 +127,11 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             "--wandb-mode", "disabled", "--output-dir", str(tmp_path / name),
         ])
         assert train.main() == 0
+        output = tmp_path / name
+        assert not (output / "config.yaml").exists()
+        resumed_settings = yaml.safe_load((output / "resolved_config.yaml").read_text(encoding="utf-8"))["train"]
+        assert resumed_settings["checkpoint"] == str(latest if name == "resumed" else legacy)
+        assert resumed_settings["mass"] == mass
         continued = read_ppo_checkpoint(latest)
         assert all(torch.equal(param, initial_weights[key]) for key, param in saved["actor"].items())
         assert any(not torch.equal(param, initial_weights[key]) for key, param in continued["actor"].items())

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-from ai_racing.config import parse_config_args
+from ai_racing.config import parse_config_args, save_run_config
 from ai_racing.controllers import Controller, PPOController, StanleyController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, read_ppo_checkpoint
 from ai_racing.logging import configure_logging
@@ -155,6 +155,11 @@ def main() -> int:
             parser.error(str(exc))
 
     duration = reference.nominal_lap_time if args.seconds is None else args.seconds
+    save_run_config(
+        output, "play", args, mass=vehicle.mass, max_fx=vehicle.max_fx, max_fy=vehicle.max_fy,
+        physics_dt=vehicle.dt, controller_dt=simulation.controller_dt, racing_line=line_file,
+        speed=speed, seconds=duration,
+    )
     logger.info(
         "Recording %.2f simulated seconds at %g Hz physics and %g Hz control",
         duration, 1 / vehicle.dt, 1 / simulation.controller_dt,

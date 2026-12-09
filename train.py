@@ -13,7 +13,7 @@ import torch
 import wandb
 from dotenv import dotenv_values
 
-from ai_racing.config import parse_config_args
+from ai_racing.config import parse_config_args, save_run_config
 from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
 from ai_racing.experiments.ppo import PPOTraining, train_ppo
@@ -124,7 +124,10 @@ def main() -> int:
         env.set_seed(args.seed)
         track_path = Path(args.track)
         configuration = {
-            **{name: value for name, value in vars(args).items() if name not in {"config", "output_dir"}},
+            **{
+                name: value for name, value in vars(args).items()
+                if name not in {"config", "output_dir", "_config_contents"}
+            },
             "track": str(track_path.resolve()) if track_path.is_file() else args.track,
             "resume": saved is not None,
             "checkpoint": str(resume_path.expanduser().resolve()) if resume_path is not None else None,
@@ -145,6 +148,7 @@ def main() -> int:
         else:
             output = args.output_dir
             output.mkdir(parents=True)
+        save_run_config(output, "train", args, checkpoint=configuration["checkpoint"])
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
 

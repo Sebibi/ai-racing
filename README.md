@@ -47,6 +47,12 @@ fallback, including saved plan or policy settings during playback. Relative path
 in YAML are resolved from the YAML file's directory. CLI paths are relative
 to the working directory.
 
+Each run directory saves `config.yaml` as a copy of the file supplied with
+`--config`, when used. `resolved_config.yaml` records the entry point's settings,
+including command-line overrides and any settings inherited from a plan or
+checkpoint. To reuse the resolved file, pass it to the same script with
+`--config` and choose a new `--output-dir`.
+
 Use `play.render: false` or `--no-render` for metrics-only playback. Use
 `--no-view` to override `plan.view: true`. The scripts also work with
 command-line flags alone.

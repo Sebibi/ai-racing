@@ -21,16 +21,33 @@ def parse_config_args(
 
     path = args.config.expanduser().resolve()
     try:
-        options = _config_options(path, section)
+        contents = path.read_bytes()
+        options = _config_options(contents.decode("utf-8"), path.parent, section)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         parser.error(f"Configuration {path}: {exc}")
 
     defaults = parser.parse_args(options)
-    return parser.parse_args(argv, namespace=defaults)
+    args = parser.parse_args(argv, namespace=defaults)
+    args._config_contents = contents
+    return args
 
 
-def _config_options(path: Path, section: str) -> list[str]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+def save_run_config(output: Path, section: str, args: argparse.Namespace, **resolved: str | float | Path | None) -> None:
+    """Save the source YAML and the entry point's effective settings in a run directory."""
+    settings = {key: value for key, value in vars(args).items() if key not in {"config", "_config_contents"}}
+    settings.update(resolved, output_dir=output)
+    directory = Path.cwd()
+    for key, value in settings.items():
+        if isinstance(value, (Path, str)):
+            settings[key] = _resolve_path(key, str(value), directory)
+
+    (output / "resolved_config.yaml").write_text(yaml.safe_dump({section: settings}), encoding="utf-8")
+    if hasattr(args, "_config_contents"):
+        (output / "config.yaml").write_bytes(args._config_contents)
+
+
+def _config_options(contents: str, directory: Path, section: str) -> list[str]:
+    data = yaml.safe_load(contents)
     if data is None:
         return []
     if not isinstance(data, dict):
@@ -52,7 +69,7 @@ def _config_options(path: Path, section: str) -> list[str]:
         if isinstance(value, bool):
             options.append(f"--{flag}" if value else f"--no-{flag}")
         elif isinstance(value, (str, int, float)):
-            options.append(f"--{flag}={_resolve_path(key, str(value), path.parent)}")
+            options.append(f"--{flag}={_resolve_path(key, str(value), directory)}")
         else:
             raise ValueError(f"Option {key!r} must be a scalar value.")
     return options

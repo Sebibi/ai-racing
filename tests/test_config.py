@@ -1,9 +1,12 @@
 import argparse
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
-from ai_racing.config import parse_config_args
+import plan
+from ai_racing.config import parse_config_args, save_run_config
 
 
 def test_cli_overrides_selected_yaml_settings(tmp_path: Path) -> None:
@@ -33,6 +36,40 @@ def test_cli_overrides_selected_yaml_settings(tmp_path: Path) -> None:
     assert args.mass == 850.0
     assert args.output_dir == tmp_path / "play-output"
     assert args.render is False
+
+    original = config.read_bytes()
+    config.write_text("play: {}\n", encoding="utf-8")
+    args.output_dir.mkdir()
+    save_run_config(args.output_dir, "play", args)
+    assert (args.output_dir / "config.yaml").read_bytes() == original
+    assert yaml.safe_load((args.output_dir / "resolved_config.yaml").read_text(encoding="utf-8")) == {
+        "play": {
+            "track": str(tmp_path / "tracks" / "local.csv"), "mass": 850.0,
+            "output_dir": str(args.output_dir), "render": False,
+        },
+    }
+
+
+def test_planning_saves_config_in_run_and_latest_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "experiment.yaml"
+    config.write_text("# Planning settings\nshared:\n  track: circle\nplan:\n  margin: 0.5\n  view: true\n", encoding="utf-8")
+    monkeypatch.setattr(plan, "_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["plan.py", "--config", str(config), "--margin", "0.75", "--no-view"])
+
+    assert plan.main() == 0
+
+    planning = tmp_path / "runs" / "planning"
+    latest = planning / "circle_latest"
+    output, = (path for path in planning.iterdir() if path != latest)
+    resolved_path = output / "resolved_config.yaml"
+    resolved = yaml.safe_load(resolved_path.read_text(encoding="utf-8"))["plan"]
+    assert resolved["track"] == "circle"
+    assert resolved["margin"] == 0.75
+    assert resolved["view"] is False
+    assert resolved["output_dir"] == str(output)
+    assert (output / "config.yaml").read_bytes() == config.read_bytes()
+    assert (latest / "config.yaml").read_bytes() == config.read_bytes()
+    assert (latest / "resolved_config.yaml").read_bytes() == resolved_path.read_bytes()
 
 
 def test_null_in_entry_section_restores_the_parser_default(tmp_path: Path) -> None:
