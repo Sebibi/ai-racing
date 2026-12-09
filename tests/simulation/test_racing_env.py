@@ -90,6 +90,7 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
         command_smoothing=0.2,
     )
     state = env.reset()
+    torch.testing.assert_close(state["observation"][..., 46:48], torch.zeros_like(state["velocity"]))
     action = state["position"].new_tensor([[0.9, 0.0], [-0.9, 0.25]])
     transition = env.step(state.set("action", action))
     state = transition["next"]
@@ -97,6 +98,7 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
     command = action.new_tensor([[1.0, 0.0], [-1.0, 0.25]])
     torch.testing.assert_close(transition["action"], action.new_tensor([[0.9, 0.0], [-0.9, 0.25]]))
     torch.testing.assert_close(state["previous_action"], command)
+    torch.testing.assert_close(state["observation"][..., 46:48], command)
     acceleration = vehicle.limit_force(command * env.force_scale) / vehicle.mass
     torch.testing.assert_close(state["local_acceleration"], acceleration)
     torch.testing.assert_close(state[penalty_key], action.new_zeros(2))
@@ -109,31 +111,55 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
     action = action.new_tensor([[-0.9, 0.5], [-0.9, 0.25]])
     transition, state = env.step_and_maybe_reset(state.set("action", action))
     torch.testing.assert_close(transition["next", *penalty_key], action.new_tensor([-0.85, 0.0]))
-    torch.testing.assert_close(state["previous_action"], action.new_tensor([[0.0, 0.0], [-1.0, 0.25]]))
+    remaining_commands = action.new_tensor([[0.0, 0.0], [-1.0, 0.25]])
+    torch.testing.assert_close(state["previous_action"], remaining_commands)
+    torch.testing.assert_close(state["observation"][..., 46:48], remaining_commands)
 
     state = env.step(state.set("action", -action))["next"]
     torch.testing.assert_close(state[penalty_key], action.new_tensor([0.0, -0.85]))
 
 
-def test_control_steps_match_playback_with_independent_periods() -> None:
+@pytest.mark.parametrize(("physics_dt", "controller_dt", "control_steps", "physics_steps"), [
+    (0.03, 0.03, 2, 2),
+    (0.02, 0.03, 2, 3),
+    (0.03, 0.02, 3, 2),
+])
+def test_control_steps_match_playback_with_independent_periods(
+    physics_dt: float, controller_dt: float, control_steps: int, physics_steps: int,
+) -> None:
     track = circle()
-    vehicle = PointMass(dt=0.02)
+    vehicle = PointMass(dt=physics_dt)
     controller = PPOController(track, vehicle.max_fx, vehicle.max_fy, hidden_size=8)
-    env = RacingEnv(track, vehicle, num_envs=2, controller_dt=0.03, start_speed=18, episode_seconds=10)
+    env = RacingEnv(track, vehicle, num_envs=2, controller_dt=controller_dt, start_speed=18, episode_seconds=10)
     state = env.reset()
-    simulator = CenterlineSimulation(vehicle, controller, env.reference, controller_dt=0.03)
+    simulator = CenterlineSimulation(vehicle, controller, env.reference, controller_dt=controller_dt)
     playback = simulator.reset(state["station"])
     torch.testing.assert_close(state["local_acceleration"], torch.zeros((2, 2), dtype=torch.float64))
 
-    for _ in range(2):
+    expected_forces = []
+    for _ in range(control_steps):
         action = controller.actor.get_dist(state).deterministic_sample
         force = controller.step(state)
+        expected_forces.append(force)
         state = env.step(state.set("action", action))["next"]
         acceleration = vehicle.limit_force(force) / vehicle.mass
         torch.testing.assert_close(state["local_acceleration"], acceleration)
         torch.testing.assert_close(state["observation"][..., -2:], acceleration / 30)
-    for _ in range(3):
-        playback = simulator.step(playback)
 
+    recorded_forces = []
+
+    def record_control(_offset, observation):
+        force = observation["requested_force"]
+        previous_force = recorded_forces[-1] if recorded_forces else torch.zeros_like(force)
+        torch.testing.assert_close(observation["previous_force"], previous_force)
+        recorded_forces.append(force)
+
+    for _ in range(physics_steps):
+        playback = simulator.step(playback, on_control=record_control)
+
+    torch.testing.assert_close(torch.stack(recorded_forces), torch.stack(expected_forces))
     for key in ("position", "velocity", "yaw", "station", "local_acceleration"):
         torch.testing.assert_close(state[key], playback[key])
+
+    recorded_forces.clear()
+    simulator.step(simulator.reset(state["station"]), on_control=record_control)

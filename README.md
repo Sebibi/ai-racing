@@ -333,10 +333,12 @@ Set `--longitudinal-gain 1.0` to run a baseline without the gain.
 after gain and clipping, before the traction limit. It defaults to 0.05, and 0
 disables it. Smoothing starts with the second command of each episode.
 `--episode-seconds` sets the time limit. The actor observes speed, heading,
-track widths, lateral offset, left and right boundary points at nine lookahead
-distances, and applied longitudinal and lateral acceleration from the latest
-physics step. The vehicle applies its usual traction limit to the actor's
-requested forces.
+track widths, lateral offset, left and right boundary points at 20 lookahead
+distances from 0 to 400 m, the previous normalized force command, and the latest
+applied longitudinal and lateral acceleration. The previous command is the
+pair used by smoothing after gain and clipping and before traction limiting.
+It starts at zero on reset and takes the place of the two lateral coordinates
+at 0 m, which are already represented by the track widths.
 
 Training logs reward, speed, track offset, episode returns, off-track rate,
 lap times, throughput, and PPO diagnostics to Weights & Biases. The default
@@ -356,8 +358,8 @@ Use `train.py --resume` to continue from the latest checkpoint, or pass
 of additional training updates. The saved simulator and PPO settings provide
 defaults for continuation, and YAML and CLI settings can override them.
 Each continuation starts a new run with fresh rollouts. Checkpoints include the
-critic and optimizer state. If your checkpoint was trained with centerline
-lookahead, start a fresh training run for the wider boundary observations.
+critic and optimizer state. Checkpoints created before previous-command
+observations require fresh training for the current observation layout.
 
 A completed training run saves `policy.pt` and refreshes
 `runs/training/ppo/latest.pt`. `play.py --controller ppo` uses the latest policy

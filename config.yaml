@@ -60,9 +60,8 @@ play:
   physics_dt: 0.1
   controller_dt: 0.1
 
-  
   num_laps: 1
-  speed: null
+  speed: 90
   device: auto  # Use auto to select CUDA when available.
   render: true
   fps: 10

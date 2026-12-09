@@ -24,9 +24,9 @@ LATEST_PPO_CHECKPOINT = PPO_RUNS / "latest.pt"
 DEFAULT_LONGITUDINAL_GAIN = 1.15
 
 # _LOOKAHEAD_METERS = (2.0, 5.0, 10.0, 15.0, 25.0, 50.0, 100.0, 200.0, 400.0)
-_LOOKAHEAD_METERS = powerspace(0.0, 400.0, 20, exponent=2.0)
+_LOOKAHEAD_METERS = powerspace(0.0, 400.0, 21, exponent=2.0)
 PPO_FEATURES = 8 + 4 * len(_LOOKAHEAD_METERS)
-_PPO_CHECKPOINT_VERSION = 3
+_PPO_CHECKPOINT_VERSION = 4
 
 
 def validate_longitudinal_gain(gain: float) -> None:
@@ -59,12 +59,17 @@ class RacingFeatures(nn.Module):
         super().__init__()
         self.track = track
         self.register_buffer("lookahead", track.lap_length.new_tensor(_LOOKAHEAD_METERS))
+        # Express boundary offsets at the current station in meters.
+        scale = torch.where(self.lookahead > 0, self.lookahead, 1.0)
+        self.register_buffer("_lookahead_scale", scale[:, None], persistent=False)
 
     def sample_lookahead(self, station: Tensor) -> Tensor:
         """Return world XY points with axes for distance and boundary, in left-to-right order."""
         return self.track.sample_boundaries(station[..., None] + self.lookahead)
 
-    def forward(self, state: TensorDictBase) -> tuple[Tensor, Tensor, Tensor]:
+    def forward(
+        self, state: TensorDictBase, *, previous_action: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor]:
         station = state["station"]
         center, left_edge, right_edge = self.track.sample(station)
         tangent = self.track.sample_center(station, derivative=1)
@@ -82,13 +87,19 @@ class RacingFeatures(nn.Module):
             dim=-1,
         )
         preview = self.sample_lookahead(station) - center[..., None, None, :]
-        preview_forward = (preview * forward[..., None, None, :]).sum(dim=-1) / self.lookahead[:, None]
-        preview_left = (preview * left[..., None, None, :]).sum(dim=-1) / self.lookahead[:, None]
+        preview_forward = (preview * forward[..., None, None, :]).sum(dim=-1) / self._lookahead_scale
+        # The local widths already describe the lateral offsets at the current station.
+        preview_left = (preview[..., 1:, :, :] * left[..., None, None, :]).sum(dim=-1) / self._lookahead_scale[1:]
+        if previous_action is None:
+            previous_action = state.get("previous_action")
+        if previous_action is None:
+            previous_action = torch.zeros_like(state["velocity"])
         acceleration = state.get("local_acceleration")
         if acceleration is None:
             acceleration = torch.zeros_like(state["velocity"])
         features = torch.cat(
-            (local, preview_forward.flatten(-2), preview_left.flatten(-2), acceleration / 30.0), dim=-1,
+            (local, preview_forward.flatten(-2), previous_action, preview_left.flatten(-2), acceleration / 30.0),
+            dim=-1,
         )
         return features, relative_offset, speed
 
@@ -110,6 +121,8 @@ def read_ppo_checkpoint(path: Path) -> dict:
         raise ValueError(
             f"PPO checkpoint at {path} uses centerline lookahead. Train a fresh policy for boundary lookahead."
         )
+    if isinstance(checkpoint, dict) and checkpoint.get("version") == 3:
+        raise ValueError(f"PPO checkpoint at {path} predates previous-command observations. Train a fresh policy.")
     if (
         not isinstance(checkpoint, dict)
         or checkpoint.get("version") != _PPO_CHECKPOINT_VERSION
@@ -157,7 +170,9 @@ class PPOController(Controller):
 
     @torch.no_grad()
     def step(self, observation: TensorDictBase) -> Tensor:
-        features, _, _ = self.features(observation)
+        previous_force = observation.get("previous_force")
+        previous_action = previous_force / self.force_scale if previous_force is not None else None
+        features, _, _ = self.features(observation, previous_action=previous_action)
         inputs = TensorDict({"observation": features}, observation.batch_size, device=features.device)
         action = self.actor.get_dist(inputs).deterministic_sample
         return map_ppo_action(action, self.longitudinal_gain) * self.force_scale
@@ -175,7 +190,7 @@ class PPOController(Controller):
 
     def restore(self, checkpoint: dict, *, configuration: dict | None = None) -> None:
         if checkpoint.get("version") != _PPO_CHECKPOINT_VERSION:
-            raise ValueError("Incompatible PPO checkpoint version. Train a fresh policy for boundary lookahead.")
+            raise ValueError("Incompatible PPO checkpoint version. Train a fresh policy for the current observations.")
         configuration = checkpoint["configuration"] if configuration is None else configuration
         validate_longitudinal_gain(configuration.get("longitudinal_gain", 1.0))
         hidden_size = checkpoint["hidden_size"]

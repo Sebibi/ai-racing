@@ -146,16 +146,17 @@ class CenterlineSimulation:
         self, state: TensorDictBase, *, on_control: Callable[[float, TensorDictBase], None] | None = None,
     ) -> TensorDict:
         """Advance one physics period and report observations and requested forces at control ticks."""
+        force = state.get("_held_force")
         if self._physics_ticks == self._control_ticks:
-            return self.reference.advance(self.vehicle, state, self._control(state, on_control, 0.0))
+            force = self._control(state, on_control, 0.0, previous_force=force)
+            return self.reference.advance(self.vehicle, state, force).set("_held_force", force)
 
         phase = state.get_non_tensor("_control_phase", 0)
-        force = state.get("_held_force")
         elapsed_ticks = 0
         for ticks, segment_phase in split_ticks(self._physics_ticks, self._control_ticks, phase):
             if segment_phase == 0:
                 offset = self.vehicle.dt * (elapsed_ticks / self._physics_ticks)
-                force = self._control(state, on_control, offset)
+                force = self._control(state, on_control, offset, previous_force=force)
             assert force is not None
             dt = self.vehicle.dt * (ticks / self._physics_ticks)
             state = self.reference.advance(self.vehicle, state, force, dt=dt)
@@ -166,9 +167,13 @@ class CenterlineSimulation:
 
     def _control(
         self, state: TensorDictBase, on_control: Callable[[float, TensorDictBase], None] | None, offset: float,
+        *, previous_force: Tensor | None,
     ) -> Tensor:
         reference = self.reference.sample(state["station"])
+        if previous_force is None:
+            previous_force = torch.zeros_like(state["position"])
         observation = state.exclude("_held_force", "_control_phase").set("reference", reference)
+        observation.set("previous_force", previous_force)
         force = self.controller.step(observation)
         if on_control is not None:
             on_control(offset, observation.set("requested_force", force))

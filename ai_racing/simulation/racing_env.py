@@ -120,14 +120,13 @@ class RacingEnv(EnvBase):
                 "velocity": velocity,
                 "local_acceleration": torch.zeros_like(position),
             }, batch_size=self.batch_size, device=self.device)
-        state, _ = self._observe(state)
+        state, _ = self._observe(state.set("previous_action", torch.zeros_like(state["position"])))
         stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)
         return state.update({
             "reward_terms": self.observation_spec["reward_terms"].zero(),
             "episode_start": stations.clone(),
             "episode_steps": torch.zeros_like(stations, dtype=torch.int64),
-            "previous_action": torch.zeros_like(state["position"]),
             "episode_return": torch.zeros_like(stations),
             "lap_completed": flags,
             "off_track": flags,
@@ -157,7 +156,7 @@ class RacingEnv(EnvBase):
             state = self.reference.advance(self.vehicle, state, force, dt=dt)
         self._physics_phase = (self._physics_phase + self._control_ticks) % self._physics_ticks
 
-        state, offset = self._observe(state)
+        state, offset = self._observe(state.set("previous_action", command))
         progress = state["station"] - tensordict["station"]
         start = tensordict["episode_start"]
         steps = tensordict["episode_steps"] + 1
@@ -183,7 +182,6 @@ class RacingEnv(EnvBase):
             },
             "episode_start": start,
             "episode_steps": steps,
-            "previous_action": command,
             "episode_return": tensordict["episode_return"] + reward,
             "lap_completed": completed,
             "off_track": off_track,
