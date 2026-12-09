@@ -25,7 +25,7 @@ train:
   racing_line: null  # Set to a saved plan, such as runs/planning/spielberg_latest.
   reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
 
-  longitudinal_gain: null  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
+  longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
   command_smoothing: 0.01
 
   updates: 2000
@@ -40,7 +40,8 @@ train:
   min_lr: 1.0e-5
   max_lr: 1.0e-3
   entropy_coef: 0.01
-  clip_param: 0.2
+  clip_epsilon: 0.2  # Actor probability ratios.
+  clip_value: 1.0  # Critic value predictions.
   use_clipped_value_loss: true
   value_loss_coef: 1.0
   max_grad_norm: 1.0
@@ -70,3 +71,5 @@ play:
   playback_rate: 2.0
   camera_width: 180.0
   output_dir: null
+  longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
+

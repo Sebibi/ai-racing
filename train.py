@@ -25,6 +25,12 @@ from ai_racing.tracks.catalog import load_track
 logger = logging.getLogger(__name__)
 
 
+class _SharedClipParam(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.clip_epsilon = values
+        namespace.clip_value = values
+
+
 def main() -> int:
     selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     selector.add_argument("--controller", choices=("ppo", "stanley"))
@@ -96,8 +102,10 @@ def _train_ppo() -> int:
     parser.add_argument("--max-lr", type=float, help="Maximum adaptive PPO learning rate.")
     parser.add_argument("--gamma", type=float, help="Reward discount per control step.")
     parser.add_argument("--gae-lambda", type=float)
-    parser.add_argument("--clip-param", "--clip-epsilon", type=float,
-                        help="Clip range for PPO probability ratios and changes from rollout value predictions.")
+    parser.add_argument("--clip-epsilon", type=float, help="Clip range around 1 for actor probability ratios.")
+    parser.add_argument("--clip-value", type=float, help="Clip range around rollout value predictions for the critic.")
+    parser.add_argument("--clip-param", type=float, action=_SharedClipParam, default=argparse.SUPPRESS,
+                        help="Legacy setting that applies the same clip range to the actor and critic.")
     parser.add_argument("--use-clipped-value-loss", action=argparse.BooleanOptionalAction,
                         help="Clip value prediction updates in the critic loss (enabled by default).")
     parser.add_argument("--value-loss-coef", type=float, help="Weight of the squared-error critic loss.")
@@ -123,8 +131,10 @@ def _train_ppo() -> int:
                 raise ValueError(f"The checkpoint requires --hidden-size {saved['hidden_size']}.")
             args.hidden_size = saved["hidden_size"]
             resume_state = saved.get("training", {"frames": saved_settings.get("total_frames", 0)})
-            if "clip_param" not in saved_settings and "clip_epsilon" in saved_settings:
-                saved_settings["clip_param"] = saved_settings["clip_epsilon"]
+            shared_clip = saved_settings.get("clip_param", saved_settings.get("clip_epsilon"))
+            if shared_clip is not None:
+                saved_settings.setdefault("clip_epsilon", shared_clip)
+                saved_settings.setdefault("clip_value", shared_clip)
             if "num_mini_batches" not in saved_settings and "minibatch_size" in saved_settings:
                 size = saved_settings["minibatch_size"]
                 frames = saved_settings.get("frames_per_batch")

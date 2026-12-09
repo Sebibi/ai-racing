@@ -28,7 +28,7 @@ class PPOTraining:
     desired_kl: float = 0.01
     gamma: float = 0.997
     gae_lambda: float = 0.95
-    clip_param: float = 0.2
+    clip_epsilon: float = 0.2
     entropy_coef: float = 0.01
     max_grad_norm: float = 1.0
     lr_update_ratio: float = 1.5
@@ -36,6 +36,7 @@ class PPOTraining:
     max_lr: float = 1e-2
     use_clipped_value_loss: bool = True
     value_loss_coef: float = 1.0
+    clip_value: float = 1.0
 
     def frames_per_batch(self, num_envs: int) -> int:
         for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs"):
@@ -67,8 +68,10 @@ class PPOTraining:
         for name in ("gamma", "gae_lambda"):
             if not 0 <= getattr(self, name) <= 1:
                 raise ValueError(f"{name} must be in [0, 1].")
-        if not 0 < self.clip_param <= 1:
-            raise ValueError("clip_param must be in (0, 1].")
+        if not 0 < self.clip_epsilon <= 1:
+            raise ValueError("clip_epsilon must be in (0, 1].")
+        if not math.isfinite(self.clip_value) or self.clip_value <= 0:
+            raise ValueError("clip_value must be finite and positive.")
         return frames
 
 
@@ -82,8 +85,8 @@ def train_ppo(
     critic = ValueOperator(ppo_mlp(controller.hidden_size, 1).to(env.force_scale), in_keys=["observation"]).eval()
     advantage = GAE(gamma=settings.gamma, lmbda=settings.gae_lambda, value_network=critic).to(env.device)
     loss_module = ClipPPOLoss(
-        actor, critic, clip_epsilon=settings.clip_param,
-        loss_critic_type="l2", clip_value=settings.use_clipped_value_loss,
+        actor, critic, clip_epsilon=settings.clip_epsilon,
+        loss_critic_type="l2", clip_value=settings.clip_value if settings.use_clipped_value_loss else None,
         entropy_bonus=settings.entropy_coef > 0, entropy_coeff=settings.entropy_coef,
         functional=False,
     ).to(device=env.device, dtype=env.force_scale.dtype)

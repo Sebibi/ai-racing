@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import torch
 import yaml
+from torchrl.objectives import ClipPPOLoss
 
 import play
 import train
@@ -151,6 +152,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     initial_weights = {}
     logged_metrics = []
     train_ppo = train.train_ppo
+    loss_forward = ClipPPOLoss.forward
 
     def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None):
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
@@ -161,14 +163,24 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             logged_metrics.append(metrics)
             log_metrics(metrics, frames)
 
-        return train_ppo(controller, env, settings, capture_metrics, resume=resume)
+        def check_clipping(loss_module, batch):
+            assert loss_module.clip_epsilon.item() == pytest.approx(settings.clip_epsilon)
+            if settings.use_clipped_value_loss:
+                assert loss_module.clip_value.item() == pytest.approx(settings.clip_value)
+            else:
+                assert loss_module.clip_value is None
+            return loss_forward(loss_module, batch)
+
+        with monkeypatch.context() as loss_patch:
+            loss_patch.setattr(ClipPPOLoss, "forward", check_clipping)
+            return train_ppo(controller, env, settings, capture_metrics, resume=resume)
 
     monkeypatch.setattr(train, "train_ppo", capture_initial_weights)
     monkeypatch.setattr(sys, "argv", [
         "train.py", "--config", str(config), "--vehicle", "realistic_point_mass", "--mass", "750",
         "--physics-dt", ".02", "--controller-dt", ".03", "--num-envs", "2", "--rollout-steps", "4",
         "--updates", "1", "--ppo-epochs", "1", "--num-mini-batches", "2", "--device", "auto",
-        "--max-lr", "0.0004", "--use-clipped-value-loss",
+        "--max-lr", "0.0004", "--clip-value", "1.2", "--use-clipped-value-loss",
         "--wandb-mode", "disabled", "--output-dir", str(tmp_path / "train"),
     ])
     assert train.main() == 0
@@ -191,7 +203,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["reset_speed_reduction"] == 10
     assert train_settings["longitudinal_gain"] == 1.15
     ppo_settings = {
-        "entropy_coef": 0.03, "clip_param": 0.15, "max_grad_norm": 0.75,
+        "entropy_coef": 0.03, "clip_epsilon": 0.15, "clip_value": 1.2, "max_grad_norm": 0.75,
         "lr_update_ratio": 2.5, "min_lr": 0.0002, "max_lr": 0.0004,
         "use_clipped_value_loss": True, "value_loss_coef": 0.6,
     }
@@ -257,7 +269,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     controller.configuration.pop("num_mini_batches")
     controller.configuration.pop("longitudinal_gain")
     controller.configuration.pop("min_fx")
-    controller.configuration["clip_epsilon"] = controller.configuration.pop("clip_param")
+    controller.configuration["clip_param"] = controller.configuration.pop("clip_epsilon")
+    controller.configuration.pop("clip_value")
     controller.configuration["minibatch_size"] = 4
     legacy_defaults = {
         "lr_update_ratio": 1.5, "min_lr": 1e-5, "max_lr": 1e-2,
@@ -270,8 +283,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert controller.longitudinal_gain == 1.0
     for name, options, mass, overrides in (
         ("resumed", ["--resume", "--clip-epsilon", "0.25", "--no-use-clipped-value-loss"], 750,
-         {"clip_param": 0.25, "use_clipped_value_loss": False}),
-        ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800, legacy_defaults),
+         {"clip_epsilon": 0.25, "use_clipped_value_loss": False}),
+        ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800, {**legacy_defaults, "clip_value": 0.15}),
     ):
         monkeypatch.setattr(sys, "argv", [
             "train.py", *options, "--updates", "1", "--learning-rate", "0.0001", "--desired-kl", "0",
