@@ -96,9 +96,13 @@ def _train_ppo() -> int:
     parser.add_argument("--max-lr", type=float, help="Maximum adaptive PPO learning rate.")
     parser.add_argument("--gamma", type=float, help="Reward discount per control step.")
     parser.add_argument("--gae-lambda", type=float)
-    parser.add_argument("--clip-param", "--clip-epsilon", type=float, help="Clip range around 1 for PPO probability ratios.")
+    parser.add_argument("--clip-param", "--clip-epsilon", type=float,
+                        help="Clip range for PPO probability ratios and changes from rollout value predictions.")
+    parser.add_argument("--use-clipped-value-loss", action=argparse.BooleanOptionalAction,
+                        help="Clip value prediction updates in the critic loss (enabled by default).")
+    parser.add_argument("--value-loss-coef", type=float, help="Weight of the squared-error critic loss.")
     parser.add_argument("--entropy-coef", type=float, help="Policy entropy bonus weight. Use 0 to disable the bonus.")
-    parser.add_argument("--max-grad-norm", type=float, help="Maximum global gradient norm per PPO minibatch.")
+    parser.add_argument("--max-grad-norm", type=float, help="Maximum gradient norm for each of the actor and critic.")
     parser.add_argument("--wandb-project", default="ai-racing", help="Weights & Biases project name.")
     parser.add_argument("--wandb-entity", help="Weights & Biases team or user name.")
     parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"],

@@ -41,6 +41,8 @@ train:
   max_lr: 1.0e-3
   entropy_coef: 0.01
   clip_param: 0.2
+  use_clipped_value_loss: true
+  value_loss_coef: 1.0
   max_grad_norm: 1.0
 
   gamma: 0.99

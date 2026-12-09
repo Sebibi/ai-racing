@@ -30,10 +30,12 @@ class PPOTraining:
     gae_lambda: float = 0.95
     clip_param: float = 0.2
     entropy_coef: float = 0.01
-    max_grad_norm: float = 0.5
+    max_grad_norm: float = 1.0
     lr_update_ratio: float = 1.5
     min_lr: float = 1e-5
     max_lr: float = 1e-2
+    use_clipped_value_loss: bool = True
+    value_loss_coef: float = 1.0
 
     def frames_per_batch(self, num_envs: int) -> int:
         for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs"):
@@ -58,6 +60,8 @@ class PPOTraining:
             raise ValueError("min_lr must be less than or equal to max_lr.")
         if not math.isfinite(self.entropy_coef) or self.entropy_coef < 0:
             raise ValueError("entropy_coef must be finite and nonnegative.")
+        if not math.isfinite(self.value_loss_coef) or self.value_loss_coef < 0:
+            raise ValueError("value_loss_coef must be finite and nonnegative.")
         if not math.isfinite(self.max_grad_norm) or self.max_grad_norm <= 0:
             raise ValueError("max_grad_norm must be finite and positive.")
         for name in ("gamma", "gae_lambda"):
@@ -79,6 +83,7 @@ def train_ppo(
     advantage = GAE(gamma=settings.gamma, lmbda=settings.gae_lambda, value_network=critic).to(env.device)
     loss_module = ClipPPOLoss(
         actor, critic, clip_epsilon=settings.clip_param,
+        loss_critic_type="l2", clip_value=settings.use_clipped_value_loss,
         entropy_bonus=settings.entropy_coef > 0, entropy_coeff=settings.entropy_coef,
         functional=False,
     ).to(device=env.device, dtype=env.force_scale.dtype)
@@ -97,7 +102,7 @@ def train_ppo(
     start = perf_counter()
     try:
         for update, rollout in enumerate(collector, start=1):
-            # Compute and standardize advantages before mixing environments or time steps.
+            # GAE stores the old critic predictions that anchor clipping for every epoch.
             with torch.no_grad():
                 advantage(rollout)
                 values = rollout["advantage"]
@@ -118,22 +123,23 @@ def train_ppo(
                                 lr_update_ratio=settings.lr_update_ratio, min_lr=settings.min_lr, max_lr=settings.max_lr,
                             )
                         loss.set("kl", kl)
-                    total = loss["loss_objective"] + loss["loss_critic"]
+                    total = loss["loss_objective"] + settings.value_loss_coef * loss["loss_critic"]
                     if settings.entropy_coef > 0:
                         total = total + loss["loss_entropy"]
                     optimizer.zero_grad(set_to_none=True)
                     total.backward()
-                    grad_norm = torch.nn.utils.clip_grad_norm_(loss_module.parameters(), settings.max_grad_norm)
+                    actor_norm = torch.nn.utils.clip_grad_norm_(actor.parameters(), settings.max_grad_norm)
+                    critic_norm = torch.nn.utils.clip_grad_norm_(critic.parameters(), settings.max_grad_norm)
                     optimizer.step()
-                    diagnostics.append(loss.detach().set("gradient_norm", grad_norm.detach()))
+                    diagnostics.append(loss.detach().set("gradient_norm", torch.hypot(actor_norm, critic_norm)))
             collector.update_policy_weights_()
 
             frames += batch.numel()
             tensors = _rollout_metrics(rollout["next"], env.controller_dt)
             losses = torch.stack(diagnostics).mean(0)
             tensors.update({f"ppo/{key}": losses[key] for key in (
-                "loss_objective", "loss_critic", "entropy", "clip_fraction", "kl", "kl_approx", "ESS",
-                "gradient_norm",
+                "loss_objective", "loss_critic", "entropy", "clip_fraction", "value_clip_fraction", "kl", "kl_approx",
+                "ESS", "gradient_norm",
             ) if key in losses})
             metrics = dict(zip(tensors, torch.stack(list(tensors.values())).cpu().tolist(), strict=True))
             metrics["ppo/learning_rate"] = optimizer.param_groups[0]["lr"]
