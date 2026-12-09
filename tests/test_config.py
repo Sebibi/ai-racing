@@ -3,10 +3,28 @@ import sys
 from pathlib import Path
 
 import pytest
+import torch
 import yaml
 
 import plan
-from ai_racing.config import parse_config_args, save_run_config
+from ai_racing.config import parse_config_args, resolve_device, save_run_config
+
+
+@pytest.mark.parametrize(
+    ("selection", "cuda_available", "expected"),
+    [("auto", False, "cpu"), ("auto", True, "cuda"), ("cpu", True, "cpu"), ("cuda:1", True, "cuda:1")],
+)
+def test_resolve_device(selection: str, cuda_available: bool, expected: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
+
+    assert str(resolve_device(selection)) == expected
+
+
+def test_explicit_cuda_requires_a_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    with pytest.raises(ValueError, match="CUDA requires a CUDA-enabled PyTorch build"):
+        resolve_device("cuda")
 
 
 def test_cli_overrides_selected_yaml_settings(tmp_path: Path) -> None:

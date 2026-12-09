@@ -16,7 +16,7 @@ plan:
 
 train:
   controller: ppo
-  device: cpu
+  device: auto  # Use auto to select CUDA when available.
   num_envs: 4096
   physics_dt: 0.1
   controller_dt: 0.1
@@ -26,7 +26,7 @@ train:
 
   command_smoothing: 0.05
 
-  updates: 200
+  updates: 2000
   episode_seconds: 300.0
   rollout_steps: 24
 
@@ -62,7 +62,7 @@ play:
   
   num_laps: 1
   speed: null
-  device: cpu
+  device: auto  # Use auto to select CUDA when available.
   render: true
   fps: 10
   playback_rate: 2.0

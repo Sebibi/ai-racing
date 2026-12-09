@@ -124,6 +124,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
     monkeypatch.setattr(play, "LATEST_PPO_CHECKPOINT", latest)
     monkeypatch.setattr(torch, "set_num_threads", lambda _: None)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     initial_weights = {}
     logged_metrics = []
     train_ppo = train.train_ppo
@@ -142,7 +143,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     monkeypatch.setattr(sys, "argv", [
         "train.py", "--config", str(config), "--vehicle", "realistic_point_mass", "--mass", "750",
         "--physics-dt", ".02", "--controller-dt", ".03", "--num-envs", "2", "--rollout-steps", "4",
-        "--updates", "1", "--ppo-epochs", "1", "--num-mini-batches", "2",
+        "--updates", "1", "--ppo-epochs", "1", "--num-mini-batches", "2", "--device", "auto",
         "--wandb-mode", "disabled", "--output-dir", str(tmp_path / "train"),
     ])
     assert train.main() == 0
@@ -159,6 +160,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["mass"] == 750
     assert train_settings["updates"] == 1
     assert train_settings["hidden_size"] == 8
+    assert train_settings["device"] == "cpu"
     assert train_settings["racing_line"] == str(plan_csv)
     assert train_settings["reset_speed_reduction"] == 10
 
@@ -169,6 +171,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert metrics["ppo/kl"] > 0
     assert metrics["ppo/learning_rate"] == saved["training"]["optimizer"]["param_groups"][0]["lr"]
     assert saved["configuration"]["num_mini_batches"] == 2
+    assert saved["configuration"]["device"] == "cpu"
     assert saved["configuration"]["command_smoothing"] == 0.2
     assert saved["configuration"]["racing_line"] == str(plan_csv)
     assert saved["configuration"]["reset_speed_reduction"] == 10
@@ -183,7 +186,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     torch.testing.assert_close(force, controller.step(observations), atol=0, rtol=0)
 
     play_config = tmp_path / "play.yaml"
-    play_config.write_text("play:\n  controller: ppo\n  num_laps: 2\n  render: true\n", encoding="utf-8")
+    play_config.write_text("play:\n  controller: ppo\n  device: auto\n  num_laps: 2\n  render: true\n", encoding="utf-8")
     play_output = tmp_path / "play"
     monkeypatch.setattr(play, "load_track", lambda _: oval(15, 10, track_width=4))
     monkeypatch.setattr(sys, "argv", [
@@ -198,9 +201,11 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert settings["physics_dt_s"] == 0.02
     assert settings["controller_dt_s"] == 0.03
     assert settings["num_laps"] == 1
+    assert settings["device"] == "cpu"
     assert (play_output / "config.yaml").read_bytes() == play_config.read_bytes()
     play_settings = yaml.safe_load((play_output / "resolved_config.yaml").read_text(encoding="utf-8"))["play"]
     assert play_settings["num_laps"] == 1
+    assert play_settings["device"] == "cpu"
     assert play_settings["render"] is False
     assert play_settings["checkpoint"] == str(latest)
     assert play_settings["mass"] == 750

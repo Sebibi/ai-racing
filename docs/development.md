@@ -41,7 +41,8 @@ benchmark measures throughput and runs without W&B or checkpoint writes.
 
 To match a rollout of 64 cars at 128 steps per car, use
 `benchmark_training.py --num-envs 64 --frames-per-update 8192 --cpu-threads 1 16`.
-Both scripts also accept `--device cuda` with a CUDA-enabled PyTorch build.
+Both scripts accept `--device auto` to select CUDA when available and CPU
+otherwise. Use `--device cuda` to request CUDA explicitly.
 
 ## Short playback check
 

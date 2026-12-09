@@ -7,6 +7,7 @@ from statistics import median
 
 import torch
 
+from ai_racing.config import resolve_device
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 
 
@@ -16,7 +17,7 @@ def benchmark_parser(description: str, *, repeats: int) -> argparse.ArgumentPars
                         help="Vehicle batch sizes to compare. A batch size of 1 is always measured.")
     parser.add_argument("--cpu-threads", type=int, nargs="+",
                         help="PyTorch intra-op thread counts to compare. One thread is always measured.")
-    parser.add_argument("--device", default="cpu", help="PyTorch device, such as cpu or cuda:0.")
+    parser.add_argument("--device", default="cpu", help="PyTorch device, such as auto, cpu, or cuda:0.")
     parser.add_argument("--vehicle", choices=POINT_MASS_MODELS, default="point_mass")
     parser.add_argument("--physics-dt", type=float, default=0.1, help="Physics period in seconds.")
     parser.add_argument("--repeats", type=int, default=repeats, help="Timed trials per configuration.")
@@ -26,13 +27,11 @@ def benchmark_parser(description: str, *, repeats: int) -> argparse.ArgumentPars
 def parse_benchmark_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     args = parser.parse_args()
     try:
-        args.device = torch.device(args.device)
+        args.device = resolve_device(args.device)
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     if args.device.type not in {"cpu", "cuda"}:
         parser.error("Choose a CPU or CUDA device.")
-    if args.device.type == "cuda" and not torch.cuda.is_available():
-        parser.error("CUDA requires a CUDA-enabled PyTorch build and an available GPU.")
     args.cpu_count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
     if args.cpu_threads is None:
         args.cpu_threads = [n for n in (1, 2, 4, 8) if n <= args.cpu_count] if args.device.type == "cpu" else [1]

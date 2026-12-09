@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ai_racing.config import parse_config_args, save_run_config
+from ai_racing.config import parse_config_args, resolve_device, save_run_config
 from ai_racing.controllers import Controller, PPOController, StanleyController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, read_ppo_checkpoint
 from ai_racing.logging import configure_logging
@@ -49,7 +49,7 @@ def main() -> int:
     parser.add_argument("--racing-line", type=Path, help="Optimized reference CSV or saved plan directory.")
     parser.add_argument("--speed", type=float, help="Target speed for Stanley or starting speed for PPO, in m/s.")
     parser.add_argument("--num-laps", "--num_laps", type=int, default=1, help="Number of laps to complete (default: 1).")
-    parser.add_argument("--device", default="cpu", help="PyTorch rollout device.")
+    parser.add_argument("--device", default="cpu", help="PyTorch rollout device, such as auto or cuda:0.")
     parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
     parser.add_argument(
         "--controller-dt", type=float,
@@ -86,6 +86,8 @@ def main() -> int:
 
     configure_logging()
     try:
+        device = resolve_device(args.device)
+        args.device = str(device)
         ppo_checkpoint = None
         training = {}
         if args.controller == "ppo":
@@ -106,8 +108,8 @@ def main() -> int:
                 parser.error("This track needs --racing-line PATH for an optimized reference.")
 
         track = load_track(args.track)
-        track.to(device=args.device, dtype=torch.float32)
-        line = load_racing_line(line_file).to(device=args.device, dtype=torch.float32) if line_file else None
+        track.to(device=device, dtype=torch.float32)
+        line = load_racing_line(line_file).to(device=device, dtype=torch.float32) if line_file else None
         tracking_line = line if ppo_checkpoint is None else None
         speed = args.speed
         if speed is None and (tracking_line is None or not tracking_line.has_speed_profile):
@@ -169,8 +171,8 @@ def main() -> int:
         speed=speed,
     )
     logger.info(
-        "Recording %d lap(s) at %g Hz physics and %g Hz control",
-        args.num_laps, 1 / vehicle.dt, 1 / simulation.controller_dt,
+        "Recording %d lap(s) on %s at %g Hz physics and %g Hz control",
+        args.num_laps, args.device, 1 / vehicle.dt, 1 / simulation.controller_dt,
     )
     rollout = record_rollout(simulation, num_laps=args.num_laps, record_controls=ffmpeg is not None)
     metrics = rollout.metrics()

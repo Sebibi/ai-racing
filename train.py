@@ -13,7 +13,7 @@ import torch
 import wandb
 from dotenv import dotenv_values
 
-from ai_racing.config import parse_config_args, save_run_config
+from ai_racing.config import parse_config_args, resolve_device, save_run_config
 from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
 from ai_racing.experiments.ppo import PPOTraining, train_ppo
@@ -58,7 +58,7 @@ def main() -> int:
         "--command-smoothing", type=float,
         help="Penalty weight on squared changes in normalized force commands between control ticks.",
     )
-    parser.add_argument("--device", default="cpu", help="PyTorch device for physics and PPO.")
+    parser.add_argument("--device", default="cpu", help="PyTorch device for physics and PPO, such as auto or cuda:0.")
     parser.add_argument("--cpu-threads", type=int, default=1, help="PyTorch thread count for CPU training.")
     parser.add_argument("--seed", type=int, default=0, help="Random seed for PPO and environment resets.")
     parser.add_argument("--num-envs", type=int, help="Number of independent cars in the device batch.")
@@ -118,9 +118,8 @@ def main() -> int:
             if getattr(args, name) < 1:
                 raise ValueError(f"{name} must be positive.")
         frames_per_batch = settings.frames_per_batch(args.num_envs)
-        device = torch.device(args.device)
-        if device.type == "cuda" and not torch.cuda.is_available():
-            raise ValueError("CUDA training requires a CUDA-enabled PyTorch build and an available GPU.")
+        device = resolve_device(args.device)
+        args.device = str(device)
         if device.type == "cpu":
             torch.set_num_threads(args.cpu_threads)
         torch.manual_seed(args.seed)

@@ -7,6 +7,7 @@ import math
 import torch
 from torch import Tensor
 
+from ai_racing.config import resolve_device
 from ai_racing.controllers import StanleyController
 from ai_racing.logging import configure_logging
 from ai_racing.tracks import Track, circle, load_csv, oval, rounded_rectangle
@@ -26,7 +27,7 @@ def main() -> int:
     parser.add_argument("--speed", type=float, default=18.0, help="Target speed in m/s.")
     parser.add_argument("--seconds", type=float, help="Duration in seconds. Defaults to one nominal lap.")
     parser.add_argument("--batch-size", type=int, default=1, help="Number of independent vehicles.")
-    parser.add_argument("--device", default="cpu", help="PyTorch rollout device.")
+    parser.add_argument("--device", default="cpu", help="PyTorch rollout device, such as auto or cuda:0.")
     parser.add_argument("--physics-dt", type=float, default=defaults.dt, help="Physics step in seconds.")
     parser.add_argument(
         "--controller-dt", type=float, default=CenterlineSimulation.DEFAULT_CONTROLLER_DT,
@@ -45,15 +46,16 @@ def main() -> int:
         parser.error("--seconds must be finite and positive.")
 
     configure_logging()
-    track = presets[args.track]() if args.track in presets else load_csv(args.track)
-    track.to(device=args.device, dtype=torch.float32)
     try:
+        device = resolve_device(args.device)
+        track = presets[args.track]() if args.track in presets else load_csv(args.track)
+        track.to(device=device, dtype=torch.float32)
         vehicle = PointMass(mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy, dt=args.physics_dt)
         reference = CenterlineReference(track, args.speed)
         simulation = CenterlineSimulation(
             vehicle, StanleyController(mass=vehicle.mass), reference, controller_dt=args.controller_dt
         )
-    except ValueError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))
 
     length = track.lap_length
@@ -77,8 +79,9 @@ def main() -> int:
 
     progress = state["station"] - start
     logger.info(
-        "%d vehicles, %.2f s, progress %.1f–%.1f m, max offset %.3f m, max speed error %.3f m/s",
+        "%d vehicles on %s, %.2f s, progress %.1f–%.1f m, max offset %.3f m, max speed error %.3f m/s",
         args.batch_size,
+        device,
         steps * vehicle.dt,
         progress.amin().item(),
         progress.amax().item(),

@@ -1,13 +1,24 @@
-"""Read shared YAML settings through the entry point's argument parser."""
+"""Resolve shared settings for the command-line entry points."""
 
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+import torch
 import yaml
 
 _SECTIONS = ("shared", "plan", "play", "train")
 _PATH_OPTIONS = {"checkpoint", "racing_line", "output_dir"}
+
+
+def resolve_device(selection: str) -> torch.device:
+    """Choose CUDA for auto when available, or honor an explicit PyTorch device."""
+    if selection == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(selection)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA requires a CUDA-enabled PyTorch build and an available GPU.")
+    return device
 
 
 def parse_config_args(

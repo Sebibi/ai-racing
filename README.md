@@ -47,6 +47,10 @@ fallback, including saved plan or policy settings during playback. Relative path
 in YAML are resolved from the YAML file's directory. CLI paths are relative
 to the working directory.
 
+`--device auto` selects CUDA when available and uses CPU otherwise. It works
+with training, playback, the standalone centerline rollout, and both benchmarks.
+Set `train.device` or `play.device` to `auto` to use it from YAML.
+
 Each run directory saves `config.yaml` as a copy of the file supplied with
 `--config`, when used. `resolved_config.yaml` records the entry point's settings,
 including command-line overrides and any settings inherited from a plan or
