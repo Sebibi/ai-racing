@@ -145,7 +145,8 @@ def main() -> int:
         root = _ROOT / "runs" / "play"
         root.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        output = Path(tempfile.mkdtemp(prefix=f"{stamp}-", dir=root))
+        track_name = Path(args.track).stem
+        output = Path(tempfile.mkdtemp(prefix=f"{stamp}-{track_name}-{args.controller}-", dir=root))
     else:
         output = args.output_dir
         try:
