@@ -14,25 +14,52 @@ from tqdm import tqdm
 from ai_racing.simulation.rollout import Rollout
 from ai_racing.tracks import Track
 
-from .playback_scene import BACKGROUND, DRIVEN, PlaybackScene, add_circuit, add_telemetry_plots
+from .playback_scene import (
+    BACKGROUND, DRIVEN, PlaybackScene, add_circuit, add_telemetry_plots, add_traction_envelope,
+)
 from .timeline import DEFAULT_CAMERA_WIDTH_M, PlaybackTimeline
 
 if TYPE_CHECKING:
     from .controller_overlays import ControllerOverlay
 
 
-def save_plots(path: Path, track: Track, line: np.ndarray | None, rollout: Rollout) -> None:
+def save_plots(
+    path: Path,
+    track: Track,
+    line: np.ndarray | None,
+    rollout: Rollout,
+    *,
+    acceleration_limits: tuple[float, float],
+    acceleration_envelope: np.ndarray | None = None,
+) -> None:
     window = pg.GraphicsLayoutWidget()
     window.setBackground(BACKGROUND)
-    window.resize(1400, 820)
+    window.resize(1400, 900)
     window.ci.layout.setColumnStretchFactor(0, 3)
     window.ci.layout.setColumnStretchFactor(1, 2)
-    diagram = window.addPlot(row=0, col=0, rowspan=3, title="Driven path and reference")
+    lap_times = rollout.metrics()["lap_times_s"]
+    if len(lap_times) == 1:
+        lap_label = f"Lap time {lap_times[0]:.2f} s"
+    elif lap_times:
+        lap_label = f"{len(lap_times)} laps · Best {min(lap_times):.2f} s · Last {lap_times[-1]:.2f} s"
+    else:
+        lap_label = f"0 completed laps · {rollout.time[-1]:.2f} s elapsed"
+    window.addLabel(lap_label, row=0, col=0, colspan=2, color="#e0e9f4", size="14pt")
+
+    diagram = window.addPlot(row=1, col=0, rowspan=2, title="Driven path and reference")
     legend = diagram.addLegend()
     center, _ = add_circuit(diagram, track, line)
     legend.addItem(center, "Track centerline")
     diagram.plot(*rollout.position.T, pen=pg.mkPen(DRIVEN, width=2), name="Driven path")
-    _, _, time_plot = add_telemetry_plots(window, rollout, row=0, col=1)
+    traction = window.addPlot(row=3, col=0, title="Traction envelope")
+    traction.addLegend(offset=(8, 8), labelTextSize="8pt")
+    add_traction_envelope(traction, acceleration_limits, rollout.acceleration, acceleration_envelope)
+    ax, ay = rollout.acceleration.T
+    traction.addItem(pg.ScatterPlotItem(
+        x=ay, y=ax, size=4, pen=None, brush=pg.mkBrush(69, 206, 255, 120), name="Applied acceleration",
+    ), ignoreBounds=True)
+
+    _, _, time_plot = add_telemetry_plots(window, rollout, row=1, col=1)
     time_plot.setXRange(rollout.time[0], rollout.time[-1], padding=0)
     window.show()
     pg.mkQApp().processEvents()

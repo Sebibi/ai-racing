@@ -86,15 +86,16 @@ class CenterlineReference:
             station = station + step
         return station
 
-    def initial_state(self, station: Tensor) -> TensorDict:
+    def initial_state(self, station: Tensor, *, start_speed: float | None = None) -> TensorDict:
         reference = self.sample(station)
         yaw = reference["yaw"]
         heading = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
+        speed = reference["speed"][..., None] if start_speed is None else start_speed
         return TensorDict(
             {
                 "position": reference["position"],
                 "yaw": yaw,
-                "velocity": reference["speed"][..., None] * heading,
+                "velocity": speed * heading,
                 "local_acceleration": torch.zeros_like(heading),
                 "station": station.to(yaw),
             },
@@ -122,18 +123,22 @@ class CenterlineSimulation:
         reference: CenterlineReference,
         *,
         controller_dt: float = DEFAULT_CONTROLLER_DT,
+        start_speed: float | None = None,
     ) -> None:
         if not math.isfinite(controller_dt) or controller_dt <= 0:
             raise ValueError("controller_dt must be finite and positive.")
+        if start_speed is not None and (not math.isfinite(start_speed) or start_speed < 0):
+            raise ValueError("Starting speed must be finite and nonnegative.")
         self.vehicle = vehicle
         self.controller = controller
         self.reference = reference
         self.controller_dt = controller_dt
+        self.start_speed = start_speed
         self._physics_ticks, self._control_ticks = period_ticks(vehicle.dt, controller_dt)
 
     def reset(self, station: Tensor) -> TensorDict:
-        """Initialize each vehicle on the reference line at reference speed."""
-        state = self.reference.initial_state(station)
+        """Initialize each vehicle at the configured starting speed or the local reference speed."""
+        state = self.reference.initial_state(station, start_speed=self.start_speed)
         self.controller.reset()
         return state
 

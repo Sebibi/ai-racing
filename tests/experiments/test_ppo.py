@@ -93,7 +93,8 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
     assert sample["speed"].item() == 32
     assert reference.path.lap_length.item() < track.lap_length.item()
     metrics = json.loads((output / "metrics.json").read_text(encoding="utf-8"))
-    assert metrics["target_speed_mps"] == 14
+    assert metrics["target_speed_mps"] == 12
+    assert metrics["configuration"]["start_speed_mps"] == pytest.approx(14)
     assert metrics["configuration"]["reference"] == "opt"
     assert metrics["configuration"]["rollout_reference"] == "centerline"
     assert metrics["configuration"]["racing_line"] == str(line)

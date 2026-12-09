@@ -274,8 +274,10 @@ vehicle so the controller and model agree.
 `--reference opt` chooses the bundled minimum-curvature line for Spielberg or
 Interlagos. Pass `--racing-line` a saved plan or a CSV with `x_m,y_m` in
 driving order starting at the lap origin. A CSV with `speed_mps` supplies
-the target speed profile. `--speed` selects a constant target instead, and
-geometry-only references default to 18 m/s.
+the target speed profile. Stanley uses a constant 18 m/s target for a centerline
+or a geometry-only line. `--speed` sets the initial vehicle speed in m/s for
+both controllers. By default Stanley starts at the reference speed at the lap
+origin and PPO starts at the checkpoint's configured starting speed.
 [Bundled racing line provenance](data/tracks/README.md)
 
 Each run saves `metrics.json` with lap times, speed and tracking errors.
@@ -366,8 +368,8 @@ points on both boundaries in purple, with distances labeled in the overhead view
 The markers update at the policy's control ticks. For PPO, `--reference opt`
 shows the optimized line in the plots and video. If the plan includes speeds,
 the speed chart and replay compare the car's speed to the planned speed at its
-current station. `--speed` sets the PPO car's starting speed. Use `--racing-line`
-to choose a saved plan, or use the circuit's bundled line where available.
+current station. Use `--racing-line` to choose a saved plan, or use the circuit's
+bundled line where available.
 
 ```sh
 uv run --locked python play.py --controller ppo --reference opt \

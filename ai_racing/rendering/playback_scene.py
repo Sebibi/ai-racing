@@ -157,9 +157,9 @@ class PlaybackScene:
         if self._overlay is not None:
             self._overlay.attach(chase, minimap)
         traction = views.addPlot(row=2, col=1, title="Traction envelope")
-        self._grip_marker = _add_traction_envelope(
-            traction, acceleration_limits, rollout.acceleration, acceleration_envelope
-        )
+        add_traction_envelope(traction, acceleration_limits, rollout.acceleration, acceleration_envelope)
+        self._grip_marker = pg.ScatterPlotItem(size=10, brush=pg.mkBrush(DRIVEN), pen=pg.mkPen("w"))
+        traction.addItem(self._grip_marker, ignoreBounds=True)
 
         plots = add_telemetry_plots(self.window, rollout, row=1, col=1)
         self._time_plot = plots[-1]
@@ -246,9 +246,9 @@ def _add_minimap(
     return marker
 
 
-def _add_traction_envelope(
+def add_traction_envelope(
     plot: pg.PlotItem, limits: tuple[float, float], acceleration: np.ndarray, envelope: np.ndarray | None
-) -> pg.ScatterPlotItem:
+) -> None:
     max_ax, max_ay = limits
     plot.setAspectLocked()
     plot.setLabel("bottom", "ay", units="m/s²")
@@ -259,14 +259,11 @@ def _add_traction_envelope(
         ax, ay = max_ax * np.cos(angles), max_ay * np.sin(angles)
     else:
         ax, ay = envelope.T
-    plot.plot(ay, ax, pen=pg.mkPen("#b3c6d9", width=2), antialias=True)
+    plot.plot(ay, ax, pen=pg.mkPen("#b3c6d9", width=2), antialias=True, name="Traction limit")
     observed_ax, observed_ay = map(float, np.abs(acceleration).max(axis=0))
     span_x = max(max_ay, observed_ay)
     span_y = max(max_ax, observed_ax)
     plot.setRange(xRange=(-span_x, span_x), yRange=(-span_y, span_y), padding=0.08)
-    marker = pg.ScatterPlotItem(size=10, brush=pg.mkBrush(DRIVEN), pen=pg.mkPen("w"))
-    plot.addItem(marker, ignoreBounds=True)
-    return marker
 
 
 def _car_marker() -> QtWidgets.QGraphicsPathItem:

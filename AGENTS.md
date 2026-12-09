@@ -44,9 +44,9 @@ under [data/tracks/](data/tracks/README.md).
   `acceleration_envelope` supplies the plotted boundary. The registry
   `POINT_MASS_MODELS` connects the model to the CLIs.
 - A saved plan keeps `racing_line.csv` and `summary.json` together. Playback
-  reads `speed_mps` when present and applies a constant target when
-  `--speed` is supplied. Keep older XY-only lines and plan metadata loadable
-  when extending the format.
+  reads `speed_mps` when present. `play.py --speed` sets the initial vehicle
+  speed. Keep older XY-only lines and plan metadata loadable when extending
+  the format.
 - Rendering consumes recorded telemetry. Each acceleration sample belongs
   to a physics interval and uses the vehicle frame at its start. Keep frame
   interpolation and Qt/FFmpeg work outside the dynamics.

@@ -51,7 +51,7 @@ def main() -> int:
         help="Reference line for the plots and Stanley tracking.",
     )
     parser.add_argument("--racing-line", type=Path, help="Optimized reference CSV or saved plan directory.")
-    parser.add_argument("--speed", type=float, help="Target speed for Stanley or starting speed for PPO, in m/s.")
+    parser.add_argument("--speed", type=float, help="Starting speed in m/s.")
     parser.add_argument("--num-laps", "--num_laps", type=int, default=1, help="Number of laps to complete (default: 1).")
     parser.add_argument("--device", default="cpu", help="PyTorch rollout device, such as auto or cuda:0.")
     parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
@@ -119,13 +119,12 @@ def main() -> int:
         track.to(device=device, dtype=torch.float32)
         line = load_racing_line(line_file).to(device=device, dtype=torch.float32) if line_file else None
         tracking_line = line if ppo_checkpoint is None else None
-        speed = args.speed
-        if speed is None and (tracking_line is None or not tracking_line.has_speed_profile):
-            speed = training.get("start_speed", 18.0)
-        reference = CenterlineReference(track, speed, racing_line=tracking_line)
+        fallback_speed = training.get("start_speed", 18.0)
+        reference_speed = None if tracking_line is not None and tracking_line.has_speed_profile else fallback_speed
+        reference = CenterlineReference(track, reference_speed, racing_line=tracking_line)
         plot_reference = reference
         if ppo_checkpoint is not None and line is not None:
-            plot_speed = None if line.has_speed_profile else speed
+            plot_speed = None if line.has_speed_profile else fallback_speed
             plot_reference = CenterlineReference(track, plot_speed, racing_line=line)
         vehicle_settings = plan_summary["vehicle"] if plan_summary and tracking_line is not None else {}
         args.vehicle = args.vehicle or training.get("vehicle") or vehicle_settings.get("model", "point_mass")
@@ -158,7 +157,9 @@ def main() -> int:
             controller.restore(
                 ppo_checkpoint, configuration={**training, "longitudinal_gain": args.longitudinal_gain},
             )
-        simulation = CenterlineSimulation(vehicle, controller, reference, controller_dt=controller_dt)
+        simulation = CenterlineSimulation(
+            vehicle, controller, reference, controller_dt=controller_dt, start_speed=args.speed,
+        )
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
 
@@ -178,7 +179,6 @@ def main() -> int:
     save_run_config(
         output, "play", args, mass=vehicle.mass, max_fx=vehicle.max_fx, max_fy=vehicle.max_fy,
         physics_dt=vehicle.dt, controller_dt=simulation.controller_dt, racing_line=line_file,
-        speed=speed,
     )
     logger.info(
         "Recording %d lap(s) on %s at %g Hz physics and %g Hz control",
@@ -199,6 +199,7 @@ def main() -> int:
         "vehicle_mass_kg": vehicle.mass,
         "max_fx_n": vehicle.max_fx,
         "max_fy_n": vehicle.max_fy,
+        "start_speed_mps": float(rollout.speed[0]),
         "longitudinal_gain": args.longitudinal_gain,
         "physics_dt_s": vehicle.dt,
         "controller_dt_s": simulation.controller_dt,
@@ -261,13 +262,18 @@ def _render(
     stations = torch.linspace(0, 1, 2049, device=length.device, dtype=length.dtype) * length
     line_samples = reference.sample(stations).select("position", "speed").cpu()
     line_xy = line_samples["position"].numpy()
-    save_plots(output / "plots.png", track, line_xy if args.reference == "opt" else None, rollout)
+    acceleration_limits = (vehicle.max_fx / vehicle.mass, vehicle.max_fy / vehicle.mass)
+    acceleration_envelope = vehicle.acceleration_envelope(torch.linspace(0, 2 * math.pi, 181)).numpy()
+    save_plots(
+        output / "plots.png", track, line_xy if args.reference == "opt" else None, rollout,
+        acceleration_limits=acceleration_limits, acceleration_envelope=acceleration_envelope,
+    )
     logger.info("Encoding %g× playback", args.playback_rate)
     save_video(
         output / "rollout.mp4", track, line_xy, rollout,
         reference_speed=line_samples["speed"].numpy(),
-        acceleration_limits=(vehicle.max_fx / vehicle.mass, vehicle.max_fy / vehicle.mass),
-        acceleration_envelope=vehicle.acceleration_envelope(torch.linspace(0, 2 * math.pi, 181)).numpy(),
+        acceleration_limits=acceleration_limits,
+        acceleration_envelope=acceleration_envelope,
         overlay=make_controller_overlay(controller, rollout),
         ffmpeg=ffmpeg, fps=args.fps, playback_rate=args.playback_rate, camera_width=args.camera_width,
     )
