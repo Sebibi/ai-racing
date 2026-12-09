@@ -15,10 +15,10 @@ class StanleyController(Controller):
     """Stanley tracking with scalar parameters or tensors broadcastable to the vehicle batch."""
 
     mass: float
-    wheelbase: float | Tensor = 5.482
-    cross_track_gain: float | Tensor = 1.942
-    speed_gain: float | Tensor = 6.3565
-    soft_speed: float | Tensor = 10.2884
+    wheelbase: float | Tensor = 7.000745862722461
+    cross_track_gain: float | Tensor = 5.738419779897185
+    speed_gain: float | Tensor = 7.483697199042691
+    soft_speed: float | Tensor = 6.997791438924471
 
     def __post_init__(self) -> None:
         for field in fields(self):
