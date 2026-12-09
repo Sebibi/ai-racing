@@ -1,7 +1,9 @@
 import csv
 import json
+import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,9 +15,10 @@ import play
 import train
 from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import read_ppo_checkpoint
-from ai_racing.experiments.ppo import _adapt_learning_rate
+from ai_racing.experiments.ppo import _adapt_learning_rate, _evaluate_policy
 from ai_racing.planning.artifacts import PLAN_FORMAT
-from ai_racing.simulation import CenterlineReference
+from ai_racing.simulation import CenterlineReference, PointMass
+from ai_racing.simulation.racing_env import RacingEnv
 from ai_racing.tracks import circle, oval
 from ai_racing.tracks.catalog import load_track
 
@@ -43,6 +46,29 @@ def test_adaptive_learning_rate_with_custom_settings(rate: float, kl: float, exp
     assert _adapt_learning_rate(
         rate, kl, 0.01, lr_update_ratio=2.0, min_lr=0.0004, max_lr=0.003,
     ) == pytest.approx(expected)
+
+
+def test_deterministic_evaluation_counts_clean_laps_and_times_finishers() -> None:
+    radius, speed, dt = 10.0, 8.0, 0.1
+    track = circle(radius=radius, track_width=4).to(dtype=torch.float32)
+    vehicle = PointMass(dt=dt)
+    env = RacingEnv(track, vehicle, num_envs=3, controller_dt=dt, start_speed=speed, episode_seconds=10)
+    # Rotate the velocity by one chord per step to follow the circle at constant speed.
+    angle = 2 * math.atan(speed * dt / (2 * radius))
+    force = vehicle.mass * speed / dt
+    follow_circle = (force * (math.cos(angle) - 1) / vehicle.max_fx, force * math.sin(angle) / vehicle.max_fy)
+    actions = torch.tensor([follow_circle, follow_circle, (0.0, 0.0)])
+
+    class FixedActions:
+        def get_dist(self, observations):
+            return SimpleNamespace(deterministic_sample=actions.to(observations["observation"]))
+
+    rng_state = torch.random.get_rng_state()
+    metrics = _evaluate_policy(FixedActions(), env)
+    assert metrics["eval/clean_lap_rate"] == pytest.approx(2 / 3)
+    assert metrics["eval/median_lap_time_seconds"] == pytest.approx(2 * math.pi * radius / speed, abs=dt)
+    assert _evaluate_policy(FixedActions(), env) == metrics
+    torch.testing.assert_close(torch.random.get_rng_state(), rng_state)
 
 
 @pytest.mark.parametrize("has_track_station", [True, False])
@@ -142,7 +168,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         "  hidden_size: 8\n  command_smoothing: 0.2\n"
         "  lr_update_ratio: 2.5\n  min_lr: 0.0002\n  max_lr: 0.0009\n"
         "  entropy_coef: 0.03\n  clip_param: 0.15\n  max_grad_norm: 0.75\n"
-        "  use_clipped_value_loss: false\n  value_loss_coef: 0.6\n",
+        "  use_clipped_value_loss: false\n  value_loss_coef: 0.6\n"
+        "  eval_interval: 2\n  eval_episodes: 2\n  episode_seconds: 1\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
@@ -154,16 +181,37 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     train_ppo = train.train_ppo
     loss_forward = ClipPPOLoss.forward
 
-    def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None):
+    def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None, evaluation_env=None):
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
         torch.testing.assert_close(env.reset()["speed_mps"], torch.full((2,), 22.0))
         assert controller.longitudinal_gain == env.longitudinal_gain
+        if evaluation_env is not None:
+            assert evaluation_env is not env
+            assert evaluation_env.batch_size.numel() == settings.eval_episodes
+        minibatches = []
 
         def capture_metrics(metrics, frames):
+            batch = torch.cat(minibatches)
+            longitudinal, lateral = batch["scale"].mean(dim=0).tolist()
+            assert metrics["ppo/mean_policy_std"] == pytest.approx((longitudinal + lateral) / 2)
+            assert metrics["ppo/mean_policy_std_longitudinal"] == pytest.approx(longitudinal)
+            assert metrics["ppo/mean_policy_std_lateral"] == pytest.approx(lateral)
+            targets = batch["value_target"]
+            residuals = targets - batch["state_value"]
+            expected_variance = 1 - residuals.var(correction=0) / targets.var(correction=0)
+            assert metrics["ppo/explained_variance"] == pytest.approx(expected_variance.item(), abs=1e-6)
+            fx, fy = batch["next", "previous_action"].unbind(dim=-1)
+            assert metrics["rollout/throttle_saturation_rate"] == pytest.approx((fx >= 0.95).float().mean().item())
+            assert metrics["rollout/brake_saturation_rate"] == pytest.approx((fx <= -0.95).float().mean().item())
+            assert metrics["rollout/lateral_saturation_rate"] == pytest.approx((fy.abs() >= 0.95).float().mean().item())
+            assert 0 < metrics["ppo/actor_gradient_norm"] <= metrics["ppo/gradient_norm"]
+            assert 0 < metrics["ppo/critic_gradient_norm"] <= metrics["ppo/gradient_norm"]
+            minibatches.clear()
             logged_metrics.append(metrics)
             log_metrics(metrics, frames)
 
-        def check_clipping(loss_module, batch):
+        def inspect_loss(loss_module, batch):
+            minibatches.append(batch)
             assert loss_module.clip_epsilon.item() == pytest.approx(settings.clip_epsilon)
             if settings.use_clipped_value_loss:
                 assert loss_module.clip_value.item() == pytest.approx(settings.clip_value)
@@ -172,8 +220,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             return loss_forward(loss_module, batch)
 
         with monkeypatch.context() as loss_patch:
-            loss_patch.setattr(ClipPPOLoss, "forward", check_clipping)
-            return train_ppo(controller, env, settings, capture_metrics, resume=resume)
+            loss_patch.setattr(ClipPPOLoss, "forward", inspect_loss)
+            return train_ppo(controller, env, settings, capture_metrics, resume=resume, evaluation_env=evaluation_env)
 
     monkeypatch.setattr(train, "train_ppo", capture_initial_weights)
     monkeypatch.setattr(sys, "argv", [
@@ -185,6 +233,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     ])
     assert train.main() == 0
     metrics, = logged_metrics
+    assert metrics["eval/clean_lap_rate"] == 0
+    assert "eval/median_lap_time_seconds" not in metrics
     terms = [metrics[f"reward/{name}"] for name in (
         "progress", "lateral_offset", "off_track", "lap_completion", "command_smoothing",
     )]
@@ -205,7 +255,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     ppo_settings = {
         "entropy_coef": 0.03, "clip_epsilon": 0.15, "clip_value": 1.2, "max_grad_norm": 0.75,
         "lr_update_ratio": 2.5, "min_lr": 0.0002, "max_lr": 0.0004,
-        "use_clipped_value_loss": True, "value_loss_coef": 0.6,
+        "use_clipped_value_loss": True, "value_loss_coef": 0.6, "eval_interval": 2, "eval_episodes": 2,
     }
     assert {key: train_settings[key] for key in ppo_settings} == ppo_settings
 
@@ -275,6 +325,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     legacy_defaults = {
         "lr_update_ratio": 1.5, "min_lr": 1e-5, "max_lr": 1e-2,
         "max_grad_norm": 1.0, "use_clipped_value_loss": True, "value_loss_coef": 1.0,
+        "eval_interval": 100, "eval_episodes": 16,
     }
     for name in legacy_defaults:
         controller.configuration.pop(name)
@@ -288,7 +339,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     ):
         monkeypatch.setattr(sys, "argv", [
             "train.py", *options, "--updates", "1", "--learning-rate", "0.0001", "--desired-kl", "0",
-            "--wandb-mode", "disabled", "--output-dir", str(tmp_path / name),
+            "--eval-interval", "0", "--wandb-mode", "disabled", "--output-dir", str(tmp_path / name),
         ])
         assert train.main() == 0
         output = tmp_path / name
@@ -304,7 +355,10 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         assert continued["configuration"]["num_mini_batches"] == 2
         assert continued["configuration"]["min_fx"] == (-18000 if name == "resumed" else -12000)
         assert continued["configuration"]["longitudinal_gain"] == (1.15 if name == "resumed" else 1.0)
-        assert {key: continued["configuration"][key] for key in ppo_settings} == {**ppo_settings, **overrides}
+        assert {key: continued["configuration"][key] for key in ppo_settings} == {
+            **ppo_settings, **overrides, "eval_interval": 0,
+        }
+        assert "eval/clean_lap_rate" not in logged_metrics[-1]
         assert ("ppo/value_clip_fraction" in logged_metrics[-1]) == continued["configuration"]["use_clipped_value_loss"]
         assert continued["training"]["frames"] == 16
         optimizer = continued["training"]["optimizer"]

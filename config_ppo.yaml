@@ -49,6 +49,9 @@ train:
   gamma: 0.99
   gae_lambda: 0.95
 
+  eval_interval: 100  # Run deterministic lap checks every 100 updates and at the end. Use 0 to disable.
+  eval_episodes: 16
+
   wandb_project: ai-racing
   wandb_mode: online
   cpu_threads: 4
@@ -69,7 +72,7 @@ play:
   render: true
   fps: 10
   playback_rate: 2.0
-  camera_width: 180.0
+  camera_width: 240.0
   output_dir: null
   longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
 

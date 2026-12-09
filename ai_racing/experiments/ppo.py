@@ -2,6 +2,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from statistics import median
 from time import perf_counter
 
 import torch
@@ -37,11 +38,15 @@ class PPOTraining:
     use_clipped_value_loss: bool = True
     value_loss_coef: float = 1.0
     clip_value: float = 1.0
+    eval_interval: int = 100
+    eval_episodes: int = 16
 
     def frames_per_batch(self, num_envs: int) -> int:
-        for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs"):
+        for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs", "eval_episodes"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be positive.")
+        if self.eval_interval < 0:
+            raise ValueError("eval_interval must be nonnegative.")
         frames = num_envs * self.rollout_steps
         if frames < 2:
             raise ValueError("A rollout must contain at least two frames.")
@@ -78,7 +83,7 @@ class PPOTraining:
 def train_ppo(
     controller: PPOController, env: RacingEnv, settings: PPOTraining,
     log_metrics: Callable[[dict[str, float], int], None],
-    *, resume: dict | None = None,
+    *, resume: dict | None = None, evaluation_env: RacingEnv | None = None,
 ) -> dict:
     frames_per_batch = settings.frames_per_batch(env.batch_size.numel())
     actor = controller.actor.eval()
@@ -88,7 +93,7 @@ def train_ppo(
         actor, critic, clip_epsilon=settings.clip_epsilon,
         loss_critic_type="l2", clip_value=settings.clip_value if settings.use_clipped_value_loss else None,
         entropy_bonus=settings.entropy_coef > 0, entropy_coeff=settings.entropy_coef,
-        functional=False,
+        functional=False, log_explained_variance=False,
     ).to(device=env.device, dtype=env.force_scale.dtype)
     optimizer = torch.optim.Adam(loss_module.parameters(), lr=settings.learning_rate)
     if resume is not None and "critic" in resume:
@@ -134,15 +139,33 @@ def train_ppo(
                     actor_norm = torch.nn.utils.clip_grad_norm_(actor.parameters(), settings.max_grad_norm)
                     critic_norm = torch.nn.utils.clip_grad_norm_(critic.parameters(), settings.max_grad_norm)
                     optimizer.step()
-                    diagnostics.append(loss.detach().set("gradient_norm", torch.hypot(actor_norm, critic_norm)))
+                    diagnostics.append(loss.detach().update({
+                        "gradient_norm": torch.hypot(actor_norm, critic_norm),
+                        "actor_gradient_norm": actor_norm,
+                        "critic_gradient_norm": critic_norm,
+                    }))
             collector.update_policy_weights_()
 
             frames += batch.numel()
             tensors = _rollout_metrics(rollout["next"], env.controller_dt)
+            # The rollout stores the Gaussian scale before tanh squashes the actions.
+            mean_policy_std = batch["scale"].mean(dim=0)
+            targets = batch["value_target"]
+            residuals = targets - batch["state_value"]
+            target_variance = targets.var(correction=0)
+            eps = torch.finfo(targets.dtype).eps
+            tensors.update({
+                "ppo/mean_policy_std": mean_policy_std.mean(),
+                "ppo/mean_policy_std_longitudinal": mean_policy_std[0],
+                "ppo/mean_policy_std_lateral": mean_policy_std[1],
+                "ppo/explained_variance": torch.where(
+                    target_variance > eps, 1 - residuals.var(correction=0) / target_variance.clamp_min(eps), 0.0,
+                ),
+            })
             losses = torch.stack(diagnostics).mean(0)
             tensors.update({f"ppo/{key}": losses[key] for key in (
                 "loss_objective", "loss_critic", "entropy", "clip_fraction", "value_clip_fraction", "kl", "kl_approx",
-                "ESS", "gradient_norm",
+                "ESS", "gradient_norm", "actor_gradient_norm", "critic_gradient_norm",
             ) if key in losses})
             metrics = dict(zip(tensors, torch.stack(list(tensors.values())).cpu().tolist(), strict=True))
             metrics["ppo/learning_rate"] = optimizer.param_groups[0]["lr"]
@@ -159,6 +182,11 @@ def train_ppo(
                 del metrics["episode/lap_time_seconds"]
             now = perf_counter()
             metrics["train/frames_per_second"] = batch.numel() / (now - start)
+            if evaluation_env is not None and settings.eval_interval and (
+                update % settings.eval_interval == 0 or update == settings.updates
+            ):
+                metrics.update(_evaluate_policy(actor, evaluation_env))
+                now = perf_counter()
             start = now
             log_metrics(metrics, frames)
             if update % 100 == 0 or update == settings.updates:
@@ -173,6 +201,28 @@ def train_ppo(
         "critic": critic.state_dict(), "optimizer": optimizer.state_dict(), "frames": frames,
         "base_learning_rate": settings.learning_rate,
     }
+
+
+@torch.no_grad()
+def _evaluate_policy(actor: ProbabilisticActor, env: RacingEnv) -> dict[str, float]:
+    env.set_seed(42, static_seed=True)
+    state = env.reset()
+    finished = state["done"].squeeze(-1)
+    lap_steps = torch.zeros_like(state["episode_steps"])
+    # Check for completion once per block to avoid a device synchronization at every step.
+    for step in range(1, env.max_steps + 1):
+        action = actor.get_dist(state.select("observation")).deterministic_sample
+        state = env.step(state.set("action", action))["next"]
+        lap_steps = torch.where(~finished & state["lap_completed"], step, lap_steps)
+        finished = finished | state["done"].squeeze(-1)
+        if step % 16 == 0 and finished.all():
+            break
+
+    lap_times = [steps * env.controller_dt for steps in lap_steps.tolist() if steps > 0]
+    metrics = {"eval/clean_lap_rate": len(lap_times) / env.batch_size.numel()}
+    if lap_times:
+        metrics["eval/median_lap_time_seconds"] = median(lap_times)
+    return metrics
 
 
 def _policy_kl(actor: ProbabilisticActor, minibatch: TensorDictBase) -> torch.Tensor:
@@ -204,11 +254,15 @@ def _rollout_metrics(next_state: TensorDictBase, controller_dt: float) -> dict[s
     laps = completed.sum().to(reward.dtype)
     seconds = next_state["episode_steps"] * controller_dt
     progress = next_state["station"] - next_state["episode_start"]
+    longitudinal, lateral = next_state["previous_action"].unbind(dim=-1)
     return {
         "rollout/reward": reward.mean(),
         **{f"reward/{name}": term.mean() for name, term in next_state["reward_terms"].items()},
         "rollout/speed_mps": next_state["speed_mps"].mean(),
         "rollout/mean_abs_track_offset": next_state["track_offset"].abs().mean(),
+        "rollout/throttle_saturation_rate": (longitudinal >= 0.95).to(reward.dtype).mean(),
+        "rollout/brake_saturation_rate": (longitudinal <= -0.95).to(reward.dtype).mean(),
+        "rollout/lateral_saturation_rate": (lateral.abs() >= 0.95).to(reward.dtype).mean(),
         "episode/count": episodes,
         "episode/laps_completed": laps,
         "episode/timeouts": next_state["truncated"].sum().to(reward.dtype),

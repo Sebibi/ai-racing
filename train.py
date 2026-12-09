@@ -111,6 +111,8 @@ def _train_ppo() -> int:
     parser.add_argument("--value-loss-coef", type=float, help="Weight of the squared-error critic loss.")
     parser.add_argument("--entropy-coef", type=float, help="Policy entropy bonus weight. Use 0 to disable the bonus.")
     parser.add_argument("--max-grad-norm", type=float, help="Maximum gradient norm for each of the actor and critic.")
+    parser.add_argument("--eval-interval", type=int, help="PPO updates between deterministic evaluations. Use 0 to disable.")
+    parser.add_argument("--eval-episodes", type=int, help="Number of fixed starting states used in each evaluation.")
     parser.add_argument("--wandb-project", default="ai-racing", help="Weights & Biases project name.")
     parser.add_argument("--wandb-entity", help="Weights & Biases team or user name.")
     parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"],
@@ -171,13 +173,18 @@ def _train_ppo() -> int:
             mass=args.mass, max_fx=args.max_fx, min_fx=args.min_fx, max_fy=args.max_fy, dt=args.physics_dt,
         )
         args.min_fx = vehicle.min_fx
-        env = RacingEnv(
-            track, vehicle, num_envs=args.num_envs, controller_dt=args.controller_dt,
+        env_options = dict(
+            controller_dt=args.controller_dt,
             start_speed=args.start_speed, episode_seconds=args.episode_seconds,
             command_smoothing=args.command_smoothing, reset_samples=reset_samples,
             reset_speed_reduction=args.reset_speed_reduction, longitudinal_gain=args.longitudinal_gain,
         )
+        env = RacingEnv(track, vehicle, num_envs=args.num_envs, **env_options)
         env.set_seed(args.seed)
+        evaluation_env = (
+            RacingEnv(track, vehicle, num_envs=settings.eval_episodes, **env_options)
+            if settings.eval_interval else None
+        )
         track_path = Path(args.track)
         configuration = {
             **{
@@ -224,6 +231,7 @@ def _train_ppo() -> int:
     ) as run:
         training = train_ppo(
             controller, env, settings, lambda metrics, frames: run.log(metrics, step=frames), resume=resume_state,
+            evaluation_env=evaluation_env,
         )
     checkpoint = output / "policy.pt"
     controller.save(checkpoint, training=training)
