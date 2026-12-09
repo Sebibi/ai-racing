@@ -148,6 +148,7 @@ class RacingEnv(EnvBase):
         return tensordict.update(tensordict.select(*initial.keys()).where(active, initial))
 
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
+        # PPO uses the sampled action from the rollout for its log-probability ratio.
         command = map_ppo_action(tensordict["action"], self.longitudinal_gain)
         force = command * self.force_scale
         state = tensordict

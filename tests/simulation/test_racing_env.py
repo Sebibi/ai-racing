@@ -97,7 +97,8 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
     command = action.new_tensor([[1.0, 0.0], [-1.0, 0.25]])
     torch.testing.assert_close(transition["action"], action.new_tensor([[0.9, 0.0], [-0.9, 0.25]]))
     torch.testing.assert_close(state["previous_action"], command)
-    torch.testing.assert_close(state["local_acceleration"], vehicle.limit_force(command * env.force_scale) / vehicle.mass)
+    acceleration = vehicle.limit_force(command * env.force_scale) / vehicle.mass
+    torch.testing.assert_close(state["local_acceleration"], acceleration)
     torch.testing.assert_close(state[penalty_key], action.new_zeros(2))
 
     action = action.new_tensor([[0.98, 0.0], [-0.98, 0.25]])
