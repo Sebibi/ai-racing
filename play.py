@@ -186,6 +186,8 @@ def main() -> int:
     )
     rollout = record_rollout(simulation, num_laps=args.num_laps, record_controls=True)
     metrics = rollout.metrics()
+    for lap_number, lap_time in enumerate(metrics["lap_times_s"], start=1):
+        logger.info("Lap %d completed in %.2f s", lap_number, lap_time)
     if metrics["completed_laps"] < args.num_laps:
         logger.warning(
             "Stopped after %.2f simulated seconds with %d of %d laps completed",
