@@ -17,7 +17,8 @@ PPO_RUNS = Path(__file__).resolve().parents[2] / "runs" / "training" / "ppo"
 LATEST_PPO_CHECKPOINT = PPO_RUNS / "latest.pt"
 
 _LOOKAHEAD_METERS = (2.0, 5.0, 10.0, 15.0, 25.0, 50.0, 100.0, 200.0, 400.0)
-PPO_FEATURES = 8 + 2 * len(_LOOKAHEAD_METERS)
+PPO_FEATURES = 8 + 4 * len(_LOOKAHEAD_METERS)
+_PPO_CHECKPOINT_VERSION = 3
 
 
 class _TanhNormal(TransformedDistribution):
@@ -41,8 +42,8 @@ class RacingFeatures(nn.Module):
         self.register_buffer("lookahead", track.lap_length.new_tensor(_LOOKAHEAD_METERS))
 
     def sample_lookahead(self, station: Tensor) -> Tensor:
-        """Return the world XY points used by the lookahead features."""
-        return self.track.sample_center(station[..., None] + self.lookahead)
+        """Return world XY points with axes for distance and boundary, in left-to-right order."""
+        return self.track.sample_boundaries(station[..., None] + self.lookahead)
 
     def forward(self, state: TensorDictBase) -> tuple[Tensor, Tensor, Tensor]:
         station = state["station"]
@@ -61,13 +62,15 @@ class RacingFeatures(nn.Module):
              left_width / 10.0, right_width / 10.0),
             dim=-1,
         )
-        preview = self.sample_lookahead(station) - center[..., None, :]
-        preview_forward = (preview * forward[..., None, :]).sum(dim=-1) / self.lookahead
-        preview_left = (preview * left[..., None, :]).sum(dim=-1) / self.lookahead
+        preview = self.sample_lookahead(station) - center[..., None, None, :]
+        preview_forward = (preview * forward[..., None, None, :]).sum(dim=-1) / self.lookahead[:, None]
+        preview_left = (preview * left[..., None, None, :]).sum(dim=-1) / self.lookahead[:, None]
         acceleration = state.get("local_acceleration")
         if acceleration is None:
             acceleration = torch.zeros_like(state["velocity"])
-        features = torch.cat((local, preview_forward, preview_left, acceleration / 30.0), dim=-1)
+        features = torch.cat(
+            (local, preview_forward.flatten(-2), preview_left.flatten(-2), acceleration / 30.0), dim=-1,
+        )
         return features, relative_offset, speed
 
 
@@ -84,9 +87,13 @@ def read_ppo_checkpoint(path: Path) -> dict:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     except (pickle.UnpicklingError, EOFError) as exc:
         raise ValueError(f"Invalid PPO checkpoint at {path}.") from exc
+    if isinstance(checkpoint, dict) and checkpoint.get("version") in (1, 2):
+        raise ValueError(
+            f"PPO checkpoint at {path} uses centerline lookahead. Train a fresh policy for boundary lookahead."
+        )
     if (
         not isinstance(checkpoint, dict)
-        or checkpoint.get("version") not in (1, 2)
+        or checkpoint.get("version") != _PPO_CHECKPOINT_VERSION
         or type(checkpoint.get("hidden_size")) is not int
         or checkpoint["hidden_size"] <= 0
         or not isinstance(checkpoint.get("actor"), dict)
@@ -132,7 +139,7 @@ class PPOController(Controller):
 
     def save(self, path: Path, *, training: dict | None = None) -> None:
         checkpoint = {
-            "version": 2,
+            "version": _PPO_CHECKPOINT_VERSION,
             "hidden_size": self.hidden_size,
             "actor": self.actor.state_dict(),
             "configuration": self.configuration,
@@ -142,17 +149,13 @@ class PPOController(Controller):
         torch.save(checkpoint, path)
 
     def restore(self, checkpoint: dict) -> None:
+        if checkpoint.get("version") != _PPO_CHECKPOINT_VERSION:
+            raise ValueError("Incompatible PPO checkpoint version. Train a fresh policy for boundary lookahead.")
         hidden_size = checkpoint["hidden_size"]
         if hidden_size != self.hidden_size:
             self.actor = self._make_actor(hidden_size)
             self.hidden_size = hidden_size
-        weights = checkpoint["actor"]
-        if checkpoint["version"] == 1:
-            # Acceleration was appended to the original inputs. Ignore it for older policies.
-            weights = weights.copy()
-            first_layer = "module.0.module.0.0.weight"
-            weights[first_layer] = torch.nn.functional.pad(weights[first_layer], (0, 2))
-        self.actor.load_state_dict(weights)
+        self.actor.load_state_dict(checkpoint["actor"])
         self.configuration = dict(checkpoint["configuration"])
 
     def load(self, path: Path) -> None:

@@ -60,7 +60,8 @@ class PPOLookaheadOverlay:
         # Account for rounding when video frames coincide with control ticks.
         index = np.searchsorted(self._times, np.nextafter(time, np.inf), side="right") - 1
         points = self._points[max(0, index)]
+        markers = points.reshape(-1, 2)
         for marker in self._markers:
-            marker.setData(x=points[:, 0], y=points[:, 1])
-        for label, point in zip(self._labels, points, strict=True):
+            marker.setData(x=markers[:, 0], y=markers[:, 1])
+        for label, point in zip(self._labels, points[:, 0], strict=True):
             label.setPos(*point)

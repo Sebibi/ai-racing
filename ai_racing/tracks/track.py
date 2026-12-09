@@ -131,6 +131,10 @@ class Track(nn.Module):
         """Evaluate just the centerline at the given lap stations."""
         return _sample_spline(self._stations, self._coefficients[:, :, 0], station, derivative)
 
+    def sample_boundaries(self, station: Tensor | float) -> Tensor:
+        """Evaluate the left and right boundaries with shape `(*station.shape, 2, 2)`."""
+        return _sample_spline(self._stations, self._coefficients[:, :, 1:], station, 0)
+
 
 class RacingLine(nn.Module):
     """An ordered closed racing line with an optional periodic speed profile."""

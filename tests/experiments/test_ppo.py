@@ -78,6 +78,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     track = load_track("oval").to(dtype=torch.float32)
     controller = PPOController(track, 12000, 24000)
     saved = read_ppo_checkpoint(latest)
+    assert saved["version"] == 3
     assert metrics["ppo/desired_kl"] == 0.01
     assert metrics["ppo/kl"] > 0
     assert metrics["ppo/learning_rate"] == saved["training"]["optimizer"]["param_groups"][0]["lr"]
