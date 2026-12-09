@@ -6,10 +6,12 @@ from statistics import median
 from time import perf_counter
 
 import torch
+from numpy.polynomial.hermite import hermgauss
 from tensordict import TensorDictBase
 from torch.distributions import Independent, Normal, kl_divergence
 from torchrl.collectors import Collector
 from torchrl.modules import ProbabilisticActor, ValueOperator
+from torchrl.modules.distributions.continuous import SafeTanhTransform
 from torchrl.objectives import ClipPPOLoss
 from torchrl.objectives.value import GAE
 
@@ -86,6 +88,10 @@ def train_ppo(
     *, resume: dict | None = None, evaluation_env: RacingEnv | None = None,
 ) -> dict:
     frames_per_batch = settings.frames_per_batch(env.batch_size.numel())
+    # Scale the Gauss-Hermite rule to integrate expectations under a standard normal.
+    nodes, weights = hermgauss(32)
+    normal_nodes = env.force_scale.new_tensor(nodes * math.sqrt(2))
+    normal_weights = env.force_scale.new_tensor(weights / math.sqrt(math.pi))
     actor = controller.actor.eval()
     critic = ValueOperator(ppo_mlp(controller.hidden_size, 1).to(env.force_scale), in_keys=["observation"]).eval()
     advantage = GAE(gamma=settings.gamma, lmbda=settings.gae_lambda, value_network=critic).to(env.device)
@@ -150,6 +156,7 @@ def train_ppo(
             tensors = _rollout_metrics(rollout["next"], env.controller_dt)
             # The rollout stores the Gaussian scale before tanh squashes the actions.
             mean_policy_std = batch["scale"].mean(dim=0)
+            mean_policy_std_post_tanh = _mean_post_tanh_std(batch["loc"], batch["scale"], normal_nodes, normal_weights)
             targets = batch["value_target"]
             residuals = targets - batch["state_value"]
             target_variance = targets.var(correction=0)
@@ -158,6 +165,9 @@ def train_ppo(
                 "ppo/mean_policy_std": mean_policy_std.mean(),
                 "ppo/mean_policy_std_longitudinal": mean_policy_std[0],
                 "ppo/mean_policy_std_lateral": mean_policy_std[1],
+                "ppo/mean_policy_std_post_tanh": mean_policy_std_post_tanh.mean(),
+                "ppo/mean_policy_std_post_tanh_longitudinal": mean_policy_std_post_tanh[0],
+                "ppo/mean_policy_std_post_tanh_lateral": mean_policy_std_post_tanh[1],
                 "ppo/explained_variance": torch.where(
                     target_variance > eps, 1 - residuals.var(correction=0) / target_variance.clamp_min(eps), 0.0,
                 ),
@@ -201,6 +211,18 @@ def train_ppo(
         "critic": critic.state_dict(), "optimizer": optimizer.state_dict(), "frames": frames,
         "base_learning_rate": settings.learning_rate,
     }
+
+
+@torch.no_grad()
+def _mean_post_tanh_std(
+    loc: torch.Tensor, scale: torch.Tensor, nodes: torch.Tensor, weights: torch.Tensor,
+) -> torch.Tensor:
+    """Estimate the action standard deviation at each state, then average over states."""
+    actions = SafeTanhTransform()(loc.unsqueeze(-1) + scale.unsqueeze(-1) * nodes)
+    means = (actions * weights).sum(dim=-1, keepdim=True)
+    squared_deviations = actions.sub_(means).square_()
+    variances = squared_deviations.mul_(weights).sum(dim=-1)
+    return variances.sqrt().mean(dim=0)
 
 
 @torch.no_grad()

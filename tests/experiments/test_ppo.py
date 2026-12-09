@@ -189,6 +189,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             assert evaluation_env is not env
             assert evaluation_env.batch_size.numel() == settings.eval_episodes
         minibatches = []
+        normal_grid = torch.linspace(-8, 8, 1601, dtype=torch.float64)
+        normal_weights = (-0.5 * normal_grid.square()).softmax(dim=0)
 
         def capture_metrics(metrics, frames):
             batch = torch.cat(minibatches)
@@ -196,6 +198,12 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             assert metrics["ppo/mean_policy_std"] == pytest.approx((longitudinal + lateral) / 2)
             assert metrics["ppo/mean_policy_std_longitudinal"] == pytest.approx(longitudinal)
             assert metrics["ppo/mean_policy_std_lateral"] == pytest.approx(lateral)
+            actions = (batch["loc"].double()[..., None] + batch["scale"].double()[..., None] * normal_grid).tanh()
+            means = (actions * normal_weights).sum(dim=-1, keepdim=True)
+            std = ((actions - means).square() * normal_weights).sum(dim=-1).sqrt().mean(dim=0)
+            assert metrics["ppo/mean_policy_std_post_tanh"] == pytest.approx(std.mean().item(), abs=1e-6)
+            assert metrics["ppo/mean_policy_std_post_tanh_longitudinal"] == pytest.approx(std[0].item(), abs=1e-6)
+            assert metrics["ppo/mean_policy_std_post_tanh_lateral"] == pytest.approx(std[1].item(), abs=1e-6)
             targets = batch["value_target"]
             residuals = targets - batch["state_value"]
             expected_variance = 1 - residuals.var(correction=0) / targets.var(correction=0)
