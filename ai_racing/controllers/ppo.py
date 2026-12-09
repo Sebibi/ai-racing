@@ -3,6 +3,7 @@ import pickle
 from pathlib import Path
 
 import torch
+import numpy as np
 from tensordict import TensorDict, TensorDictBase
 from tensordict.nn import TensorDictModule
 from torch import Tensor, nn
