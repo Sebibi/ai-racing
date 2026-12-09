@@ -40,46 +40,41 @@ def test_batched_env_preserves_transitions_when_resetting_finished_cars(device: 
     torch.testing.assert_close(next_state["track_offset"][:3], torch.zeros(3, device=device))
 
 
-def test_finished_car_resets_to_a_live_state_from_the_previous_rollout() -> None:
+def test_resets_sample_reference_lap_with_reduced_speed() -> None:
     track = circle()
-    env = RacingEnv(track, PointMass(), num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1)
+    stations = track.lap_length * torch.tensor([0.25, 0.5], dtype=torch.float64)
+    position = track.sample_center(stations) + torch.tensor([1.0, 0.5])
+    yaw = torch.tensor([0.2, -0.8], dtype=torch.float64)
+    samples = torch.column_stack((position, torch.tensor([32.0, 7.0]), stations, yaw))
+    env = RacingEnv(
+        track, PointMass(), num_envs=8, controller_dt=0.1, start_speed=18, episode_seconds=0.1,
+        reset_samples=samples,
+    )
+    env.set_seed(42)
     state = env.reset()
-    history = env.reference.initial_state(track.lap_length * track.lap_length.new_tensor([1.25, 0.5]))
-    history["velocity"][0] *= 0.75
-    history["local_acceleration"][0, 0] = 2.0
-    history.set("done", torch.tensor([[False], [True]]))
-    expected = history[0].clone()
-    env.set_reset_history(history)
-    history["position"].zero_()
-
-    state["episode_steps"][0] = env.max_steps - 1
     state.set("action", torch.zeros_like(state["previous_action"]))
     transition, next_state = env.step_and_maybe_reset(state)
 
-    assert transition["next", "truncated"][0].item()
-    for key in ("position", "velocity", "yaw", "local_acceleration"):
-        torch.testing.assert_close(next_state[key][0], expected[key])
-    torch.testing.assert_close(next_state["station"][0], expected["station"].remainder(track.lap_length))
-    torch.testing.assert_close(next_state["episode_start"][0], next_state["station"][0])
-    assert next_state["episode_steps"].tolist() == [0, 1]
-    assert next_state["episode_return"][0].item() == 0
-    assert not next_state["done"].any()
-    torch.testing.assert_close(next_state["position"][1], transition["next", "position"][1])
+    assert transition["next", "truncated"].all()
+    for reset in (state, next_state):
+        rows = torch.searchsorted(stations, reset["station"])
+        assert rows.unique().tolist() == [0, 1]
+        heading = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
+        velocity = heading * torch.tensor([[22.0], [0.0]])
+        torch.testing.assert_close(reset["position"], position[rows])
+        torch.testing.assert_close(reset["yaw"], yaw[rows])
+        torch.testing.assert_close(reset["velocity"], velocity[rows])
+        torch.testing.assert_close(reset["episode_start"], stations[rows])
+        assert (reset["episode_steps"] == 0).all()
+        assert not reset["done"].any()
 
 
-@pytest.mark.parametrize("has_history", [False, True])
-def test_all_terminal_rollout_resets_cars_to_the_centerline(has_history: bool) -> None:
+def test_reset_without_a_reference_lap_starts_on_the_centerline() -> None:
     env = RacingEnv(circle(), PointMass(), num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=0.1)
     state = env.reset()
-    if has_history:
-        history = state.clone()
-        history["velocity"] *= 0.5
-        env.set_reset_history(history.reshape(2, 1))
-
     state.set("action", torch.zeros_like(state["previous_action"]))
     terminal = env.step(state)["next"]
     assert terminal["done"].all()
-    env.set_reset_history(terminal.reshape(2, 1))
     reset = env.maybe_reset(terminal.clone())
 
     torch.testing.assert_close(reset["position"], env.reference.track.sample_center(reset["station"]))

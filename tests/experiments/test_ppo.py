@@ -1,3 +1,4 @@
+import csv
 import json
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ import train
 from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import read_ppo_checkpoint
 from ai_racing.experiments.ppo import _adapt_learning_rate
+from ai_racing.planning.artifacts import PLAN_FORMAT
 from ai_racing.simulation import CenterlineReference
 from ai_racing.tracks import oval
 from ai_racing.tracks.catalog import load_track
@@ -32,9 +34,21 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     latest = tmp_path / "latest.pt"
+    plan_dir = tmp_path / "plan"
+    plan_dir.mkdir()
+    plan_csv = plan_dir / "racing_line.csv"
+    track = load_track("oval").to(dtype=torch.float32)
+    stations = track.lap_length * torch.tensor([0.0, 0.25, 0.5, 0.75])
+    reference = CenterlineReference(track, 32).sample(stations)
+    plan_samples = torch.column_stack((reference["position"], reference["speed"], stations, reference["yaw"]))
+    with plan_csv.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(("x_m", "y_m", "speed_mps", "track_station_m", "yaw_rad"))
+        writer.writerows(plan_samples.tolist())
+    (plan_dir / "summary.json").write_text(json.dumps({"format": PLAN_FORMAT, "track": "oval"}), encoding="utf-8")
     config = tmp_path / "config.yaml"
     config.write_text(
-        "shared:\n  track: oval\n  mass: 900\ntrain:\n  hidden_size: 8\n  command_smoothing: 0.2\n",
+        "shared:\n  mass: 900\ntrain:\n  racing_line: plan\n  hidden_size: 8\n  command_smoothing: 0.2\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
@@ -46,6 +60,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
 
     def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None):
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
+        torch.testing.assert_close(env.reset()["speed_mps"], torch.full((2,), 22.0))
 
         def capture_metrics(metrics, frames):
             logged_metrics.append(metrics)
@@ -74,8 +89,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["mass"] == 750
     assert train_settings["updates"] == 1
     assert train_settings["hidden_size"] == 8
+    assert train_settings["racing_line"] == str(plan_csv)
 
-    track = load_track("oval").to(dtype=torch.float32)
     controller = PPOController(track, 12000, 24000)
     saved = read_ppo_checkpoint(latest)
     assert saved["version"] == 3
@@ -84,6 +99,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert metrics["ppo/learning_rate"] == saved["training"]["optimizer"]["param_groups"][0]["lr"]
     assert saved["configuration"]["num_mini_batches"] == 2
     assert saved["configuration"]["command_smoothing"] == 0.2
+    assert saved["configuration"]["racing_line"] == str(plan_csv)
     assert any(not torch.equal(param, saved["actor"][key]) for key, param in initial_weights.items())
     controller.load(latest)
     assert controller.hidden_size == 8
