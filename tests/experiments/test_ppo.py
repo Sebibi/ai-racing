@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 import yaml
@@ -14,7 +15,7 @@ from ai_racing.controllers.ppo import read_ppo_checkpoint
 from ai_racing.experiments.ppo import _adapt_learning_rate
 from ai_racing.planning.artifacts import PLAN_FORMAT
 from ai_racing.simulation import CenterlineReference
-from ai_racing.tracks import oval
+from ai_racing.tracks import circle, oval
 from ai_racing.tracks.catalog import load_track
 
 
@@ -28,6 +29,74 @@ from ai_racing.tracks.catalog import load_track
 ])
 def test_adaptive_learning_rate(rate: float, kl: float, expected: float) -> None:
     assert _adapt_learning_rate(rate, kl, 0.01) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("has_track_station", [True, False])
+def test_ppo_playback_uses_the_optimized_line_for_plots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_track_station: bool,
+) -> None:
+    track = circle(radius=10, track_width=4).to(dtype=torch.float32)
+    checkpoint = tmp_path / "policy.pt"
+    controller = PPOController(track, 12000, 24000, hidden_size=8, configuration={"track": "circle", "start_speed": 12})
+    controller.save(checkpoint)
+
+    stations = torch.arange(64) * (track.lap_length / 64)
+    section = track.sample(stations)
+    phase = 2 * torch.pi * stations / track.lap_length
+    positions = torch.lerp(section.center, section.left, (0.5 + 0.25 * phase.cos())[:, None])
+    speeds = 32 + 8 * phase.sin()
+    line = tmp_path / "racing_line.csv"
+    columns = ["x_m", "y_m", "speed_mps"]
+    values = [positions, speeds]
+    if has_track_station:
+        columns.append("track_station_m")
+        values.append(stations)
+    with line.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(columns)
+        writer.writerows(torch.column_stack(values).tolist())
+    (tmp_path / "summary.json").write_text(json.dumps({
+        "format": PLAN_FORMAT, "track": "circle", "vehicle": {"mass_kg": 1500},
+    }), encoding="utf-8")
+
+    plotted = []
+
+    def capture_plot(_output, _track, reference, _vehicle, _controller, rollout, _args, _ffmpeg):
+        plotted.append(reference)
+        assert rollout.speed[0] == pytest.approx(14)
+        assert rollout.lap_length == pytest.approx(track.lap_length.item())
+        assert rollout.cross_track_error[0] == pytest.approx(0)
+        if has_track_station:
+            expected = np.interp(rollout.progress, stations.numpy(), speeds.numpy(), period=rollout.lap_length)
+        else:
+            line_length = reference.path.lap_length
+            line_stations = line_length.new_tensor(rollout.progress) * (line_length / rollout.lap_length)
+            expected = reference.path.sample_speed(line_stations)[0].numpy()
+        np.testing.assert_allclose(rollout.target_speeds, expected)
+        assert np.ptp(rollout.target_speeds) > 0
+
+    output = tmp_path / "play"
+    monkeypatch.setattr(play, "_render", capture_plot)
+    monkeypatch.setattr(play, "load_track", lambda _: track)
+    monkeypatch.setattr(play.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(sys, "argv", [
+        "play.py", "--controller", "ppo", "--checkpoint", str(checkpoint), "--reference", "opt",
+        "--racing-line", str(tmp_path), "--speed", "14", "--output-dir", str(output),
+    ])
+
+    assert play.main() == 0
+
+    reference, = plotted
+    sample = reference.sample(stations.new_zeros(()))
+    torch.testing.assert_close(sample["position"], positions[0])
+    assert sample["speed"].item() == 32
+    assert reference.path.lap_length.item() < track.lap_length.item()
+    metrics = json.loads((output / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["target_speed_mps"] == 14
+    assert metrics["configuration"]["reference"] == "opt"
+    assert metrics["configuration"]["rollout_reference"] == "centerline"
+    assert metrics["configuration"]["racing_line"] == str(line)
+    assert metrics["configuration"]["vehicle_mass_kg"] == 800
 
 
 def test_training_publishes_policy_and_playback_uses_saved_settings(

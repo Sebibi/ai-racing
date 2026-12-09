@@ -347,10 +347,16 @@ and its saved track, vehicle parameters, starting speed, and time steps. Pick a
 specific run with `--checkpoint PATH`. PPO playback measures progress along the
 centerline and takes deterministic actions. The replay video shows the lookahead
 points on both boundaries in purple, with distances labeled in the overhead view.
-The markers update at the policy's control ticks. To use the sample YAML for
-PPO playback, set `play.reference` to `centerline` and `play.racing_line` to
-`null`. Any values supplied in YAML or on the command line override the
-corresponding saved settings.
+The markers update at the policy's control ticks. For PPO, `--reference opt`
+shows the optimized line in the plots and video. If the plan includes speeds,
+the speed chart and replay compare the car's speed to the planned speed at its
+current station. `--speed` sets the PPO car's starting speed. Use `--racing-line`
+to choose a saved plan, or use the circuit's bundled line where available.
+
+```sh
+uv run --locked python play.py --controller ppo --reference opt \
+  --racing-line runs/planning/spielberg_latest
+```
 
 ## Controller contract
 

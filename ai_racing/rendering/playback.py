@@ -21,15 +21,16 @@ if TYPE_CHECKING:
     from .controller_overlays import ControllerOverlay
 
 
-def save_plots(path: Path, track: Track, line: np.ndarray, rollout: Rollout) -> None:
+def save_plots(path: Path, track: Track, line: np.ndarray | None, rollout: Rollout) -> None:
     window = pg.GraphicsLayoutWidget()
     window.setBackground(BACKGROUND)
     window.resize(1400, 820)
     window.ci.layout.setColumnStretchFactor(0, 3)
     window.ci.layout.setColumnStretchFactor(1, 2)
     diagram = window.addPlot(row=0, col=0, rowspan=3, title="Driven path and reference")
-    diagram.addLegend()
-    add_circuit(diagram, track, line)
+    legend = diagram.addLegend()
+    center, _ = add_circuit(diagram, track, line)
+    legend.addItem(center, "Track centerline")
     diagram.plot(*rollout.position.T, pen=pg.mkPen(DRIVEN, width=2), name="Driven path")
     _, _, time_plot = add_telemetry_plots(window, rollout, row=0, col=1)
     time_plot.setXRange(rollout.time[0], rollout.time[-1], padding=0)

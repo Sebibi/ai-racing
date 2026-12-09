@@ -51,11 +51,11 @@ play:
   # physics_dt: 0.02
   # controller_dt: 0.02
 
-  # PPO uses the centerline and can load its starting speed and time steps from the checkpoint.
+  # PPO uses centerline progress. Use reference: opt to show a racing line in the plots.
   controller: ppo
   checkpoint: null
-  reference: centerline
-  racing_line: null
+  reference: opt
+  racing_line: runs/planning/spielberg_latest
   physics_dt: 0.1
   controller_dt: 0.1
 

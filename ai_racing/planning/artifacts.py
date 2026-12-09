@@ -24,6 +24,16 @@ def read_plan_summary(csv_path: Path) -> dict | None:
     return summary if summary.get("format") == PLAN_FORMAT else None
 
 
+def read_plan_speed_profile(csv_path: Path) -> NDArray[np.float64] | None:
+    """Read the centerline stations and speeds from a plan when both are available."""
+    with csv_path.open(encoding="utf-8-sig", newline="") as file:
+        fields = [field.strip() for field in file.readline().strip().removeprefix("#").split(",")]
+        names = ("track_station_m", "speed_mps")
+        if not set(names).issubset(fields):
+            return None
+        return np.loadtxt(file, delimiter=",", usecols=[fields.index(name) for name in names], ndmin=2)
+
+
 def read_plan_reset_samples(csv_path: Path) -> NDArray[np.float64]:
     """Read position, speed, centerline station, and heading from a planned lap."""
     with csv_path.open(encoding="utf-8-sig", newline="") as file:

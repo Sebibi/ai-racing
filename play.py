@@ -7,16 +7,18 @@ import math
 import os
 import shutil
 import tempfile
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from ai_racing.config import parse_config_args, save_run_config
 from ai_racing.controllers import Controller, PPOController, StanleyController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, read_ppo_checkpoint
 from ai_racing.logging import configure_logging
-from ai_racing.planning.artifacts import plan_csv_path, read_plan_summary
+from ai_racing.planning.artifacts import plan_csv_path, read_plan_speed_profile, read_plan_summary
 from ai_racing.rendering.timeline import DEFAULT_CAMERA_WIDTH_M
 from ai_racing.simulation import CenterlineReference, CenterlineSimulation, PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
@@ -40,7 +42,10 @@ def main() -> int:
     parser.add_argument("--max-fx", type=float, help="Longitudinal force limit in N.")
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
     parser.add_argument("--checkpoint", type=Path, help="Saved checkpoint. PPO defaults to the latest trained policy.")
-    parser.add_argument("--reference", choices=["opt", "centerline"], default="centerline")
+    parser.add_argument(
+        "--reference", choices=["opt", "centerline"], default="centerline",
+        help="Reference line for the plots and Stanley tracking.",
+    )
     parser.add_argument("--racing-line", type=Path, help="Optimized reference CSV or saved plan directory.")
     parser.add_argument("--speed", type=float, help="Target speed for Stanley or starting speed for PPO, in m/s.")
     parser.add_argument("--num-laps", "--num_laps", type=int, default=1, help="Number of laps to complete (default: 1).")
@@ -73,8 +78,6 @@ def main() -> int:
         parser.error("--num-laps must be positive.")
     if args.fps <= 0:
         parser.error("--fps must be positive.")
-    if args.controller == "ppo" and args.reference != "centerline":
-        parser.error("PPO uses --reference centerline for its track-relative observations.")
     if args.racing_line is not None and args.reference != "opt":
         parser.error("--racing-line requires --reference opt.")
     ffmpeg = shutil.which("ffmpeg") if args.render else None
@@ -105,11 +108,16 @@ def main() -> int:
         track = load_track(args.track)
         track.to(device=args.device, dtype=torch.float32)
         line = load_racing_line(line_file).to(device=args.device, dtype=torch.float32) if line_file else None
+        tracking_line = line if ppo_checkpoint is None else None
         speed = args.speed
-        if speed is None and (line is None or not line.has_speed_profile):
+        if speed is None and (tracking_line is None or not tracking_line.has_speed_profile):
             speed = training.get("start_speed", 18.0)
-        reference = CenterlineReference(track, speed, racing_line=line)
-        vehicle_settings = plan_summary["vehicle"] if plan_summary else {}
+        reference = CenterlineReference(track, speed, racing_line=tracking_line)
+        plot_reference = reference
+        if ppo_checkpoint is not None and line is not None:
+            plot_speed = None if line.has_speed_profile else speed
+            plot_reference = CenterlineReference(track, plot_speed, racing_line=line)
+        vehicle_settings = plan_summary["vehicle"] if plan_summary and tracking_line is not None else {}
         args.vehicle = args.vehicle or training.get("vehicle") or vehicle_settings.get("model", "point_mass")
         mass = training.get("mass", vehicle_settings.get("mass_kg", defaults.mass))
         if ppo_checkpoint is None:
@@ -182,6 +190,7 @@ def main() -> int:
         "physics_dt_s": vehicle.dt,
         "controller_dt_s": simulation.controller_dt,
         "reference": args.reference,
+        "rollout_reference": "opt" if tracking_line is not None else "centerline",
         "racing_line": str(line_file) if line_file else None,
         "num_laps": args.num_laps,
         "device": args.device,
@@ -195,7 +204,18 @@ def main() -> int:
     )
 
     if ffmpeg is not None:
-        _render(output, track, reference, vehicle, controller, rollout, args, ffmpeg)
+        plot_rollout = rollout
+        if ppo_checkpoint is not None and line is not None and line.has_speed_profile:
+            speed_profile = read_plan_speed_profile(line_file)
+            if speed_profile is not None:
+                stations, speeds = speed_profile.T
+                plot_speeds = np.interp(rollout.progress, stations, speeds, period=rollout.lap_length)
+            else:
+                length = line.lap_length
+                stations = length.new_tensor(rollout.progress) * (length / rollout.lap_length)
+                plot_speeds = line.sample_speed(stations)[0].cpu().numpy()
+            plot_rollout = replace(rollout, target_speed=plot_speeds)
+        _render(output, track, plot_reference, vehicle, controller, plot_rollout, args, ffmpeg)
 
     logger.info(
         "%d laps, peak cross-track error %.3f m, peak speed error %.3f m/s",
@@ -226,7 +246,7 @@ def _render(
     stations = torch.linspace(0, 1, 2049, device=length.device, dtype=length.dtype) * length
     line_samples = reference.sample(stations).select("position", "speed").cpu()
     line_xy = line_samples["position"].numpy()
-    save_plots(output / "plots.png", track, line_xy, rollout)
+    save_plots(output / "plots.png", track, line_xy if args.reference == "opt" else None, rollout)
     logger.info("Encoding %g× playback", args.playback_rate)
     save_video(
         output / "rollout.mp4", track, line_xy, rollout,

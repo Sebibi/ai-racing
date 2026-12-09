@@ -33,6 +33,7 @@ def add_circuit(
     plot: pg.PlotItem, track: Track, reference: np.ndarray | None = None
 ) -> tuple[pg.PlotDataItem, pg.PlotDataItem]:
     left, right, center, start = plot_track(plot, track, samples=2048)
+    center.setPen(pg.mkPen("#a9bdd1", width=1.5, style=QtCore.Qt.PenStyle.DotLine))
     road = pg.FillBetweenItem(left, right, brush=pg.mkBrush("#2c3a4b"))
     road.setZValue(-1)
     plot.addItem(road, ignoreBounds=True)
@@ -40,7 +41,7 @@ def add_circuit(
         plot.plot(
             *reference.T,
             pen=pg.mkPen(_REFERENCE, width=2, style=QtCore.Qt.PenStyle.DashLine),
-            antialias=True, name="Reference",
+            antialias=True, name="Optimized line",
         )
     return center, start
 
@@ -68,7 +69,7 @@ def add_telemetry_plots(
     speed.plot(
         rollout.time, target,
         pen=pg.mkPen(_REFERENCE, width=1.5, style=QtCore.Qt.PenStyle.DashLine),
-        antialias=True, name="Target",
+        antialias=True, name="Reference",
     )
     speed.setYRange(
         min(float(actual.min()), float(target.min()) - 2),
