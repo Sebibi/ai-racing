@@ -303,10 +303,10 @@ networks share the device selected by `--device`.
 Use `--device cuda` with a CUDA-enabled PyTorch build. `--physics-dt` and
 `--controller-dt` set the integration and policy rates independently.
 
-Cars start at random points on the centerline at `--start-speed` until a PPO
-rollout supplies states for resets. Later resets sample a nonterminal vehicle
-state from the most recent rollout that contains one, keeping its saved
-velocity. The sampled position becomes the start of the new episode. Cars learn
+Resets sample a nonterminal vehicle state from the latest PPO rollout, keeping
+its saved velocity. At startup or after a rollout with no nonterminal states,
+cars reset to random points on the centerline at `--start-speed`. The sampled
+position becomes the start of the new episode. Cars learn
 from signed forward progress, a lap completion bonus, and penalties for lateral
 offset and leaving the track. A lap or an off-track excursion ends the episode.
 `--command-smoothing` penalizes squared changes in normalized forward and

@@ -67,6 +67,27 @@ def test_finished_car_resets_to_a_live_state_from_the_previous_rollout() -> None
     torch.testing.assert_close(next_state["position"][1], transition["next", "position"][1])
 
 
+@pytest.mark.parametrize("has_history", [False, True])
+def test_all_terminal_rollout_resets_cars_to_the_centerline(has_history: bool) -> None:
+    env = RacingEnv(circle(), PointMass(), num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=0.1)
+    state = env.reset()
+    if has_history:
+        history = state.clone()
+        history["velocity"] *= 0.5
+        env.set_reset_history(history.reshape(2, 1))
+
+    state.set("action", torch.zeros_like(state["previous_action"]))
+    terminal = env.step(state)["next"]
+    assert terminal["done"].all()
+    env.set_reset_history(terminal.reshape(2, 1))
+    reset = env.maybe_reset(terminal.clone())
+
+    torch.testing.assert_close(reset["position"], env.reference.track.sample_center(reset["station"]))
+    torch.testing.assert_close(reset["speed_mps"], torch.full_like(reset["speed_mps"], 18))
+    assert not reset["done"].any()
+    assert (reset["episode_steps"] == 0).all()
+
+
 def test_command_smoothing_uses_each_cars_previous_action_and_clears_on_reset() -> None:
     env = RacingEnv(
         circle(), PointMass(), num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1,

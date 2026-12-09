@@ -81,24 +81,27 @@ class RacingEnv(EnvBase):
         return state, offset
 
     def set_reset_history(self, next_state: TensorDictBase) -> None:
-        """Keep the vehicle states from the latest rollout with live transitions."""
+        """Keep live vehicle states from the latest rollout for resets."""
         live = ~next_state["done"].squeeze(-1)
         history = next_state.select(*_VEHICLE_STATE_KEYS)[live].detach()
-        if history.numel():
-            history.set("station", history["station"].remainder(self.lap_length))
-            self._reset_history = history
+        if history.batch_size[0] == 0:
+            self._reset_history = None
+            return
+        history.set("station", history["station"].remainder(self.lap_length))
+        self._reset_history = history
 
     def _initial(self) -> TensorDictBase:
-        if self._reset_history is None:
+        history = self._reset_history
+        if history is None:
             stations = torch.rand(
                 self.batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng,
             ) * self.lap_length
             state = self.reference.initial_state(stations)
         else:
             indices = torch.randint(
-                self._reset_history.numel(), self.batch_size, device=self.device, generator=self._rng,
+                history.batch_size[0], self.batch_size, device=self.device, generator=self._rng,
             )
-            state = self._reset_history[indices]
+            state = history[indices]
         state, _ = self._observe(state)
         stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)
