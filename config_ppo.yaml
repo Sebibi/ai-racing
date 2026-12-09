@@ -1,0 +1,63 @@
+shared:
+  track: spielberg
+  vehicle: point_mass
+  mass: 800.0
+  max_fx: 12000.0
+  max_fy: 24000.0
+
+plan:
+  mesh_step: 6.0
+  margin: 0.5
+  max_speed: null
+  control_smoothing: 0.05
+  max_iterations: null
+  output_dir: null
+  view: true
+
+train:
+  controller: ppo
+  device: auto  # Use auto to select CUDA when available.
+  num_envs: 4096
+  physics_dt: 0.1
+  controller_dt: 0.1
+  start_speed: 18.0
+  racing_line: null  # Set to a saved plan, such as runs/planning/spielberg_latest.
+  reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
+
+  longitudinal_gain: null  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
+  command_smoothing: 0.05
+
+  updates: 2000
+  episode_seconds: 300.0
+  rollout_steps: 24
+
+  num_mini_batches: 4
+  ppo_epochs: 5
+  learning_rate: 1.0e-3
+  desired_kl: 0.01
+
+  gamma: 0.99
+  gae_lambda: 0.95
+
+  wandb_project: ai-racing
+  wandb_mode: online
+  cpu_threads: 4
+
+play:
+
+  # PPO uses centerline progress. Use reference: opt to show a racing line in the plots.
+  controller: ppo
+  checkpoint: null
+  reference: opt
+  racing_line: runs/planning/spielberg_latest
+  physics_dt: 0.1
+  controller_dt: 0.1
+
+  num_laps: 1
+  speed: 90
+  device: auto  # Use auto to select CUDA when available.
+  render: true
+  fps: 10
+  playback_rate: 2.0
+  camera_width: 180.0
+  output_dir: null
