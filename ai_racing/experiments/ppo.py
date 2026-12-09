@@ -28,8 +28,9 @@ class PPOTraining:
     desired_kl: float = 0.01
     gamma: float = 0.997
     gae_lambda: float = 0.95
-    clip_epsilon: float = 0.2
+    clip_param: float = 0.2
     entropy_coef: float = 0.01
+    max_grad_norm: float = 0.5
 
     def frames_per_batch(self, num_envs: int) -> int:
         for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs"):
@@ -46,11 +47,13 @@ class PPOTraining:
             raise ValueError("desired_kl must be finite and nonnegative.")
         if not math.isfinite(self.entropy_coef) or self.entropy_coef < 0:
             raise ValueError("entropy_coef must be finite and nonnegative.")
+        if not math.isfinite(self.max_grad_norm) or self.max_grad_norm <= 0:
+            raise ValueError("max_grad_norm must be finite and positive.")
         for name in ("gamma", "gae_lambda"):
             if not 0 <= getattr(self, name) <= 1:
                 raise ValueError(f"{name} must be in [0, 1].")
-        if not 0 < self.clip_epsilon <= 1:
-            raise ValueError("clip_epsilon must be in (0, 1].")
+        if not 0 < self.clip_param <= 1:
+            raise ValueError("clip_param must be in (0, 1].")
         return frames
 
 
@@ -64,7 +67,7 @@ def train_ppo(
     critic = ValueOperator(ppo_mlp(controller.hidden_size, 1).to(env.force_scale), in_keys=["observation"]).eval()
     advantage = GAE(gamma=settings.gamma, lmbda=settings.gae_lambda, value_network=critic).to(env.device)
     loss_module = ClipPPOLoss(
-        actor, critic, clip_epsilon=settings.clip_epsilon,
+        actor, critic, clip_epsilon=settings.clip_param,
         entropy_bonus=settings.entropy_coef > 0, entropy_coeff=settings.entropy_coef,
         functional=False,
     ).to(device=env.device, dtype=env.force_scale.dtype)
@@ -106,7 +109,7 @@ def train_ppo(
                         total = total + loss["loss_entropy"]
                     optimizer.zero_grad(set_to_none=True)
                     total.backward()
-                    grad_norm = torch.nn.utils.clip_grad_norm_(loss_module.parameters(), 0.5)
+                    grad_norm = torch.nn.utils.clip_grad_norm_(loss_module.parameters(), settings.max_grad_norm)
                     optimizer.step()
                     diagnostics.append(loss.detach().set("gradient_norm", grad_norm.detach()))
             collector.update_policy_weights_()

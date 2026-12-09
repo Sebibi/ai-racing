@@ -125,7 +125,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     config = tmp_path / "config.yaml"
     config.write_text(
         "shared:\n  mass: 900\n  min_fx: -18000\ntrain:\n  racing_line: plan\n  reset_speed_reduction: 10\n"
-        "  hidden_size: 8\n  command_smoothing: 0.2\n",
+        "  hidden_size: 8\n  command_smoothing: 0.2\n"
+        "  entropy_coef: 0.03\n  clip_param: 0.15\n  max_grad_norm: 0.75\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
@@ -173,6 +174,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["racing_line"] == str(plan_csv)
     assert train_settings["reset_speed_reduction"] == 10
     assert train_settings["longitudinal_gain"] == 1.15
+    ppo_settings = {"entropy_coef": 0.03, "clip_param": 0.15, "max_grad_norm": 0.75}
+    assert {key: train_settings[key] for key in ppo_settings} == ppo_settings
 
     controller = PPOController(track, 12000, 24000)
     saved = read_ppo_checkpoint(latest)
@@ -187,6 +190,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert saved["configuration"]["longitudinal_gain"] == 1.15
     assert saved["configuration"]["racing_line"] == str(plan_csv)
     assert saved["configuration"]["reset_speed_reduction"] == 10
+    assert {key: saved["configuration"][key] for key in ppo_settings} == ppo_settings
     assert any(not torch.equal(param, saved["actor"][key]) for key, param in initial_weights.items())
     controller.load(latest)
     assert controller.hidden_size == 8
@@ -231,13 +235,15 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     controller.configuration.pop("num_mini_batches")
     controller.configuration.pop("longitudinal_gain")
     controller.configuration.pop("min_fx")
+    controller.configuration["clip_epsilon"] = controller.configuration.pop("clip_param")
+    controller.configuration.pop("max_grad_norm")
     controller.configuration["minibatch_size"] = 4
     controller.save(legacy)
     controller.load(legacy)
     assert controller.longitudinal_gain == 1.0
-    for name, options, mass in (
-        ("resumed", ["--resume"], 750),
-        ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800),
+    for name, options, mass, overrides in (
+        ("resumed", ["--resume", "--clip-epsilon", "0.25"], 750, {"clip_param": 0.25}),
+        ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800, {"max_grad_norm": 0.5}),
     ):
         monkeypatch.setattr(sys, "argv", [
             "train.py", *options, "--updates", "1", "--learning-rate", "0.0001", "--desired-kl", "0",
@@ -257,6 +263,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         assert continued["configuration"]["num_mini_batches"] == 2
         assert continued["configuration"]["min_fx"] == (-18000 if name == "resumed" else -12000)
         assert continued["configuration"]["longitudinal_gain"] == (1.15 if name == "resumed" else 1.0)
+        assert {key: continued["configuration"][key] for key in ppo_settings} == {**ppo_settings, **overrides}
         assert continued["training"]["frames"] == 16
         optimizer = continued["training"]["optimizer"]
         assert optimizer["param_groups"][0]["lr"] == 0.0001

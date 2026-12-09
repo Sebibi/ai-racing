@@ -91,8 +91,9 @@ def _train_ppo() -> int:
     parser.add_argument("--desired-kl", type=float, help="Target PPO KL divergence. Use 0 for a fixed learning rate.")
     parser.add_argument("--gamma", type=float, help="Reward discount per control step.")
     parser.add_argument("--gae-lambda", type=float)
-    parser.add_argument("--clip-epsilon", type=float)
-    parser.add_argument("--entropy-coef", type=float)
+    parser.add_argument("--clip-param", "--clip-epsilon", type=float, help="Clip range around 1 for PPO probability ratios.")
+    parser.add_argument("--entropy-coef", type=float, help="Policy entropy bonus weight. Use 0 to disable the bonus.")
+    parser.add_argument("--max-grad-norm", type=float, help="Maximum global gradient norm per PPO minibatch.")
     parser.add_argument("--wandb-project", default="ai-racing", help="Weights & Biases project name.")
     parser.add_argument("--wandb-entity", help="Weights & Biases team or user name.")
     parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"],
@@ -113,6 +114,8 @@ def _train_ppo() -> int:
                 raise ValueError(f"The checkpoint requires --hidden-size {saved['hidden_size']}.")
             args.hidden_size = saved["hidden_size"]
             resume_state = saved.get("training", {"frames": saved_settings.get("total_frames", 0)})
+            if "clip_param" not in saved_settings and "clip_epsilon" in saved_settings:
+                saved_settings["clip_param"] = saved_settings["clip_epsilon"]
             if "num_mini_batches" not in saved_settings and "minibatch_size" in saved_settings:
                 size = saved_settings["minibatch_size"]
                 frames = saved_settings.get("frames_per_batch")
