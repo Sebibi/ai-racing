@@ -21,34 +21,35 @@ See the [agent guide](AGENTS.md) for repository conventions and the
 
 ## Shared YAML configuration
 
-Use [config.yaml](config.yaml) with either entry point.
+Use [config.yaml](config.yaml) with the planning, training, and playback scripts.
 
 ```sh
 uv run --locked python plan.py --config config.yaml --max-speed 90
+uv run --locked python train.py --config config.yaml --controller ppo
 uv run --locked python play.py --config config.yaml --reference opt \
   --racing-line runs/planning/spielberg_latest --physics-dt 0.02 --controller-dt 0.02
 ```
 
-`shared` sets the track, vehicle, mass, and force limits for both scripts.
-`plan` controls the optimizer and its plot export. `play` controls the rollout,
+`shared` sets the track, vehicle, mass, and force limits. `plan` controls the
+optimizer and plot export. `train` configures PPO. `play` controls the rollout,
 reference, and video. Keys use underscores, such as `physics_dt` for
 `--physics-dt`. Command-line flags take priority, followed by the script's
 section and then `shared`. Set a script's key to `null` to use its normal
-fallback, including saved plan settings during playback. Relative paths
+fallback, including saved plan or policy settings during playback. Relative paths
 in YAML are resolved from the YAML file's directory. CLI paths are relative
 to the working directory.
 
 Use `play.render: false` or `--no-render` for metrics-only playback. Use
-`--no-view` to override `plan.view: true`. Both scripts also work with
+`--no-view` to override `plan.view: true`. The scripts also work with
 command-line flags alone.
 
 ## Repository layout
 
 | Path | Responsibility |
 | --- | --- |
-| `ai_racing/controllers/` | Shared controller interface, Stanley tracking, and future control and learning methods. |
+| `ai_racing/controllers/` | Shared controller interface, Stanley tracking, and the PPO policy. |
 | `ai_racing/tracks/` | Shared circuit geometry, loading, and validation. |
-| `ai_racing/simulation/` | Batched PyTorch vehicle dynamics and centerline simulation. |
+| `ai_racing/simulation/` | Batched PyTorch vehicle dynamics, centerline simulation, and the TorchRL racing environment. |
 | `ai_racing/planning/` | Full-lap racing-line optimization with CasADi. |
 | `ai_racing/rendering/` | PyQtGraph live visualization and video export from recorded rollouts. |
 | `ai_racing/experiments/` | Training and evaluation entry points and Weights & Biases tracking. |
@@ -269,6 +270,63 @@ acceleration against the selected vehicle's limits.
 
 The script prints the output directory. Runs under `runs/play/` are
 Git-ignored. Use `--output-dir` to create a run in a specific location.
+
+## PPO training and playback
+
+```sh
+uv run --locked python train.py --track spielberg --controller ppo --vehicle point_mass
+uv run --locked python play.py --controller ppo --seconds 60
+```
+
+Each update collects `--num-envs × --rollout-steps` transitions in one PyTorch
+batch. `--num-mini-batches` sets how many groups PPO uses per epoch, with
+group sizes differing by at most one transition. The vehicles and PPO
+networks share the device selected by `--device`.
+Use `--device cuda` with a CUDA-enabled PyTorch build. `--physics-dt` and
+`--controller-dt` set the integration and policy rates independently.
+
+Cars start at random points on the centerline at `--start-speed`. They learn
+from signed forward progress, a lap completion bonus, and penalties for lateral
+offset and leaving the track. A lap or an off-track excursion ends the episode.
+`--command-smoothing` penalizes squared changes in normalized forward and
+lateral force commands between control ticks. It defaults to 0.05, and 0 disables it.
+Smoothing starts with the second command of each episode.
+`--episode-seconds` sets the time limit. The actor observes speed, heading,
+track widths, lateral offset, centerline lookahead, and applied longitudinal
+and lateral acceleration from the latest physics step. The vehicle applies
+its usual traction limit to the actor's requested forces.
+
+Training logs reward, speed, track offset, episode returns, off-track rate,
+lap times, throughput, and PPO diagnostics to Weights & Biases. The default
+`--wandb-mode offline` stores the run alongside the policy. Use
+`--wandb-mode online --wandb-project ai-racing` to sync during training. Online
+runs read `WANDB_API_KEY` from the repository's ignored `.env` file when the
+key isn't already set in the environment. Use `--wandb-mode disabled` for a local test.
+Use `train.py --help` to see the available rollout and optimizer settings.
+
+PPO adapts the learning rate before each minibatch update using the KL
+divergence from the rollout policy to the current policy. The default target
+is `--desired-kl 0.01`. Set `--desired-kl 0` for a fixed learning rate.
+W&B tracks the measured KL and the current learning rate.
+
+Use `train.py --resume` to continue from the latest checkpoint, or pass
+`--checkpoint PATH` to pick a particular policy. `--updates` sets the number
+of additional training updates. The saved simulator and PPO settings provide
+defaults for continuation, and YAML and CLI settings can override them.
+Each continuation starts a new run with fresh rollouts. New checkpoints
+include the critic and optimizer state. Older policy files initialize the
+critic and optimizer fresh.
+
+A completed training run saves `policy.pt` and refreshes
+`runs/training/ppo/latest.pt`. `play.py --controller ppo` uses the latest policy
+and its saved track, vehicle parameters, starting speed, and time steps. Pick a
+specific run with `--checkpoint PATH`. PPO playback uses the centerline for
+its observations and takes deterministic actions. The replay video shows PPO's
+lookahead points in purple, with distances labeled in the overhead view.
+The markers update at the policy's control ticks. To use the sample YAML for
+PPO playback, set `play.reference` to `centerline` and `play.racing_line` to
+`null`. Any values supplied in YAML or on the command line override the
+corresponding saved settings.
 
 ## Controller contract
 

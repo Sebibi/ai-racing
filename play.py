@@ -13,7 +13,8 @@ from pathlib import Path
 import torch
 
 from ai_racing.config import parse_config_args
-from ai_racing.controllers import StanleyController
+from ai_racing.controllers import Controller, PPOController, StanleyController
+from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, read_ppo_checkpoint
 from ai_racing.logging import configure_logging
 from ai_racing.planning.artifacts import plan_csv_path, read_plan_summary
 from ai_racing.rendering.timeline import DEFAULT_CAMERA_WIDTH_M
@@ -30,21 +31,23 @@ logger = logging.getLogger("ai_racing.play")
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     defaults = PointMass()
-    parser.add_argument("--track", help="Preset, bundled circuit, or track CSV. Defaults to the plan's track or Spielberg.")
-    parser.add_argument("--controller", choices=["stanley"], default="stanley")
-    parser.add_argument("--vehicle", choices=POINT_MASS_MODELS, help="Defaults to the plan's model or point_mass.")
+    parser.add_argument(
+        "--track", help="Preset, bundled circuit, or track CSV. Defaults to the saved track or Spielberg.",
+    )
+    parser.add_argument("--controller", choices=["stanley", "ppo"], default="stanley")
+    parser.add_argument("--vehicle", choices=POINT_MASS_MODELS, help="Defaults to the saved model or point_mass.")
     parser.add_argument("--mass", type=float, help="Vehicle mass in kg.")
     parser.add_argument("--max-fx", type=float, help="Longitudinal force limit in N.")
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
-    parser.add_argument("--checkpoint", type=Path, help="Saved checkpoint for the selected controller.")
+    parser.add_argument("--checkpoint", type=Path, help="Saved checkpoint. PPO defaults to the latest trained policy.")
     parser.add_argument("--reference", choices=["opt", "centerline"], default="centerline")
     parser.add_argument("--racing-line", type=Path, help="Optimized reference CSV or saved plan directory.")
-    parser.add_argument("--speed", type=float, help="Constant speed override in m/s. Defaults to the plan's profile or 18.")
+    parser.add_argument("--speed", type=float, help="Target speed for Stanley or starting speed for PPO, in m/s.")
     parser.add_argument("--seconds", type=float, help="Simulated duration. Defaults to one nominal lap.")
     parser.add_argument("--device", default="cpu", help="PyTorch rollout device.")
-    parser.add_argument("--physics-dt", type=float, default=defaults.dt, help="Physics step in seconds.")
+    parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
     parser.add_argument(
-        "--controller-dt", type=float, default=CenterlineSimulation.DEFAULT_CONTROLLER_DT,
+        "--controller-dt", type=float,
         help="Controller update period in seconds.",
     )
     parser.add_argument(
@@ -69,6 +72,8 @@ def main() -> int:
             parser.error(f"{name} must be finite and positive.")
     if args.fps <= 0:
         parser.error("--fps must be positive.")
+    if args.controller == "ppo" and args.reference != "centerline":
+        parser.error("PPO uses --reference centerline for its track-relative observations.")
     if args.racing_line is not None and args.reference != "opt":
         parser.error("--racing-line requires --reference opt.")
     ffmpeg = shutil.which("ffmpeg") if args.render else None
@@ -77,9 +82,18 @@ def main() -> int:
 
     configure_logging()
     try:
+        ppo_checkpoint = None
+        training = {}
+        if args.controller == "ppo":
+            if args.checkpoint is None:
+                args.checkpoint = LATEST_PPO_CHECKPOINT
+                if not args.checkpoint.is_file():
+                    parser.error("No latest PPO checkpoint. Run train.py or supply --checkpoint PATH.")
+            ppo_checkpoint = read_ppo_checkpoint(args.checkpoint)
+            training = ppo_checkpoint["configuration"]
         line_file = plan_csv_path(args.racing_line) if args.racing_line is not None else None
         plan_summary = read_plan_summary(line_file) if line_file is not None else None
-        args.track = args.track or (plan_summary["track"] if plan_summary else "spielberg")
+        args.track = args.track or training.get("track") or (plan_summary["track"] if plan_summary else "spielberg")
         if args.reference == "opt" and line_file is None:
             track_file = track_csv_path(args.track)
             if track_file.resolve().parent == TRACK_DATA:
@@ -92,22 +106,38 @@ def main() -> int:
         line = load_racing_line(line_file).to(device=args.device, dtype=torch.float32) if line_file else None
         speed = args.speed
         if speed is None and (line is None or not line.has_speed_profile):
-            speed = 18.0
+            speed = training.get("start_speed", 18.0)
         reference = CenterlineReference(track, speed, racing_line=line)
         vehicle_settings = plan_summary["vehicle"] if plan_summary else {}
-        args.vehicle = args.vehicle or vehicle_settings.get("model", "point_mass")
-        controller = StanleyController(mass=vehicle_settings.get("mass_kg", defaults.mass))
-        if args.checkpoint is not None:
-            controller.load(args.checkpoint)
-        if args.mass is not None:
-            controller.mass = args.mass
-        vehicle = POINT_MASS_MODELS[args.vehicle](
-            mass=controller.mass,
-            max_fx=args.max_fx if args.max_fx is not None else vehicle_settings.get("max_fx_n", defaults.max_fx),
-            max_fy=args.max_fy if args.max_fy is not None else vehicle_settings.get("max_fy_n", defaults.max_fy),
-            dt=args.physics_dt,
+        args.vehicle = args.vehicle or training.get("vehicle") or vehicle_settings.get("model", "point_mass")
+        mass = training.get("mass", vehicle_settings.get("mass_kg", defaults.mass))
+        if ppo_checkpoint is None:
+            controller = StanleyController(mass=mass)
+            if args.checkpoint is not None:
+                controller.load(args.checkpoint)
+            mass = controller.mass
+        physics_dt = args.physics_dt if args.physics_dt is not None else training.get("physics_dt", defaults.dt)
+        controller_dt = args.controller_dt if args.controller_dt is not None else training.get(
+            "controller_dt", CenterlineSimulation.DEFAULT_CONTROLLER_DT,
         )
-        simulation = CenterlineSimulation(vehicle, controller, reference, controller_dt=args.controller_dt)
+        vehicle = POINT_MASS_MODELS[args.vehicle](
+            mass=args.mass if args.mass is not None else mass,
+            max_fx=args.max_fx if args.max_fx is not None else training.get(
+                "max_fx", vehicle_settings.get("max_fx_n", defaults.max_fx),
+            ),
+            max_fy=args.max_fy if args.max_fy is not None else training.get(
+                "max_fy", vehicle_settings.get("max_fy_n", defaults.max_fy),
+            ),
+            dt=physics_dt,
+        )
+        if ppo_checkpoint is None:
+            controller.mass = vehicle.mass
+        else:
+            controller = PPOController(
+                track, vehicle.max_fx, vehicle.max_fy, hidden_size=ppo_checkpoint["hidden_size"],
+            )
+            controller.restore(ppo_checkpoint)
+        simulation = CenterlineSimulation(vehicle, controller, reference, controller_dt=controller_dt)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
 
@@ -128,7 +158,7 @@ def main() -> int:
         "Recording %.2f simulated seconds at %g Hz physics and %g Hz control",
         duration, 1 / vehicle.dt, 1 / simulation.controller_dt,
     )
-    rollout = record_rollout(simulation, duration)
+    rollout = record_rollout(simulation, duration, record_controls=ffmpeg is not None)
     metrics = rollout.metrics()
     metrics["configuration"] = {
         "track": args.track,
@@ -153,7 +183,7 @@ def main() -> int:
     )
 
     if ffmpeg is not None:
-        _render(output, track, reference, vehicle, rollout, args, ffmpeg)
+        _render(output, track, reference, vehicle, controller, rollout, args, ffmpeg)
 
     logger.info(
         "%d laps, peak cross-track error %.3f m, peak speed error %.3f m/s",
@@ -168,6 +198,7 @@ def _render(
     track: Track,
     reference: CenterlineReference,
     vehicle: PointMass,
+    controller: Controller,
     rollout: Rollout,
     args: argparse.Namespace,
     ffmpeg: str,
@@ -175,6 +206,7 @@ def _render(
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     import pyqtgraph as pg
 
+    from ai_racing.rendering.controller_overlays import make_controller_overlay
     from ai_racing.rendering.playback import save_plots, save_video
 
     app = pg.mkQApp("AI Racing Playback")
@@ -189,6 +221,7 @@ def _render(
         reference_speed=line_samples["speed"].numpy(),
         acceleration_limits=(vehicle.max_fx / vehicle.mass, vehicle.max_fy / vehicle.mass),
         acceleration_envelope=vehicle.acceleration_envelope(torch.linspace(0, 2 * math.pi, 181)).numpy(),
+        overlay=make_controller_overlay(controller, rollout),
         ffmpeg=ffmpeg, fps=args.fps, playback_rate=args.playback_rate, camera_width=args.camera_width,
     )
     app.quit()

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-_SECTIONS = ("shared", "plan", "play")
+_SECTIONS = ("shared", "plan", "play", "train")
 _PATH_OPTIONS = {"checkpoint", "racing_line", "output_dir"}
 
 
@@ -34,10 +34,10 @@ def _config_options(path: Path, section: str) -> list[str]:
     if data is None:
         return []
     if not isinstance(data, dict):
-        raise ValueError("Expected a mapping of shared, plan, and play settings.")
+        raise ValueError("Expected a mapping of shared, plan, play, and train settings.")
     for name, values in data.items():
         if name not in _SECTIONS:
-            raise ValueError(f"Unknown section {name!r}. Use shared, plan, or play.")
+            raise ValueError(f"Unknown section {name!r}. Use shared, plan, play, or train.")
         if not isinstance(values, dict):
             raise ValueError(f"Section {name!r} must be a mapping.")
 

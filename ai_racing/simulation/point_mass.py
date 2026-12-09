@@ -52,6 +52,7 @@ class PointMass:
         State and force tensors share a floating-point dtype and device.
         The local force is rotated by the current yaw and held in world
         coordinates for the step. The next yaw follows the next velocity.
+        The returned local acceleration uses the vehicle frame at step start.
         An explicit duration allows the simulator to split a physics step.
         """
         if dt is None:
@@ -73,7 +74,8 @@ class PointMass:
         ):
             raise ValueError("State and force tensors must share a floating-point dtype and device.")
 
-        fx, fy = self.limit_force(force).unbind(dim=-1)
+        applied_force = self.limit_force(force)
+        fx, fy = applied_force.unbind(dim=-1)
         cos_yaw, sin_yaw = torch.cos(yaw), torch.sin(yaw)
         acceleration = torch.stack(
             (cos_yaw * fx - sin_yaw * fy, sin_yaw * fx + cos_yaw * fy), dim=-1
@@ -89,6 +91,7 @@ class PointMass:
                 "position": position + (velocity + 0.5 * delta_velocity) * dt,
                 "velocity": next_velocity,
                 "yaw": torch.where(moving, next_yaw, yaw),
+                "local_acceleration": applied_force / self.mass,
             },
             batch_size=state.batch_size,
             device=state.device,

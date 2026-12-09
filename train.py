@@ -1,0 +1,177 @@
+"""Train a racing controller on a batch of simulated vehicles."""
+
+import argparse
+import logging
+import os
+import shutil
+import tempfile
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+
+import torch
+import wandb
+from dotenv import dotenv_values
+
+from ai_racing.config import parse_config_args
+from ai_racing.controllers import PPOController
+from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
+from ai_racing.experiments.ppo import PPOTraining, train_ppo
+from ai_racing.logging import configure_logging
+from ai_racing.simulation import CenterlineSimulation, PointMass
+from ai_racing.simulation.point_mass import POINT_MASS_MODELS
+from ai_racing.simulation.racing_env import RacingEnv
+from ai_racing.tracks.catalog import load_track
+
+logger = logging.getLogger(__name__)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    vehicle_defaults = PointMass()
+    training_defaults = asdict(PPOTraining())
+    defaults = {
+        "track": "spielberg", "vehicle": "point_mass", "mass": vehicle_defaults.mass,
+        "max_fx": vehicle_defaults.max_fx, "max_fy": vehicle_defaults.max_fy, "physics_dt": vehicle_defaults.dt,
+        "controller_dt": CenterlineSimulation.DEFAULT_CONTROLLER_DT, "start_speed": 18.0, "episode_seconds": 300.0,
+        "command_smoothing": RacingEnv.DEFAULT_COMMAND_SMOOTHING, "num_envs": 64, "hidden_size": 64,
+        **training_defaults,
+    }
+    parser.add_argument("--track", help="Preset, bundled circuit, or track CSV.")
+    parser.add_argument("--controller", choices=["ppo"], default="ppo")
+    parser.add_argument("--resume", action=argparse.BooleanOptionalAction, default=False,
+                        help="Continue training from the latest PPO checkpoint.")
+    parser.add_argument("--checkpoint", type=Path, help="Continue training from this PPO checkpoint.")
+    parser.add_argument("--vehicle", choices=POINT_MASS_MODELS)
+    parser.add_argument("--mass", type=float, help="Vehicle mass in kg.")
+    parser.add_argument("--max-fx", type=float, help="Longitudinal force limit in N.")
+    parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
+    parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
+    parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
+    parser.add_argument("--start-speed", type=float, help="Speed at each reset in m/s.")
+    parser.add_argument("--episode-seconds", type=float, help="Time limit per episode in seconds.")
+    parser.add_argument(
+        "--command-smoothing", type=float,
+        help="Penalty weight on squared changes in normalized force commands between control ticks.",
+    )
+    parser.add_argument("--device", default="cpu", help="PyTorch device for physics and PPO.")
+    parser.add_argument("--cpu-threads", type=int, default=1, help="PyTorch thread count for CPU training.")
+    parser.add_argument("--seed", type=int, default=0, help="Random seed for PPO and environment resets.")
+    parser.add_argument("--num-envs", type=int, help="Number of independent cars in the device batch.")
+    parser.add_argument("--hidden-size", type=int, help="Width of the actor and critic hidden layers.")
+    parser.add_argument("--updates", type=int, help="Number of additional rollout and update cycles (default: 200).")
+    parser.add_argument("--rollout-steps", type=int, help="Control steps per car collected before each PPO update.")
+    parser.add_argument("--num-mini-batches", type=int, help="Number of minibatches per PPO epoch.")
+    parser.add_argument("--ppo-epochs", type=int, help="Passes over each rollout.")
+    parser.add_argument("--learning-rate", type=float, help="Initial PPO learning rate.")
+    parser.add_argument("--desired-kl", type=float, help="Target PPO KL divergence. Use 0 for a fixed learning rate.")
+    parser.add_argument("--gamma", type=float, help="Reward discount per control step.")
+    parser.add_argument("--gae-lambda", type=float)
+    parser.add_argument("--clip-epsilon", type=float)
+    parser.add_argument("--entropy-coef", type=float)
+    parser.add_argument("--wandb-project", default="ai-racing", help="Weights & Biases project name.")
+    parser.add_argument("--wandb-entity", help="Weights & Biases team or user name.")
+    parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"],
+                        default=os.environ.get("WANDB_MODE", "offline"))
+    parser.add_argument(
+        "--output-dir", type=Path, help="New run directory. Defaults to a run under runs/training/ppo.",
+    )
+    args = parse_config_args(parser, "train")
+
+    configure_logging()
+    try:
+        resume_path = args.checkpoint or (LATEST_PPO_CHECKPOINT if args.resume else None)
+        saved = read_ppo_checkpoint(resume_path.expanduser()) if resume_path is not None else None
+        saved_settings = saved["configuration"] if saved is not None else {}
+        resume_state = None
+        if saved is not None:
+            if args.hidden_size is not None and args.hidden_size != saved["hidden_size"]:
+                raise ValueError(f"The checkpoint requires --hidden-size {saved['hidden_size']}.")
+            args.hidden_size = saved["hidden_size"]
+            resume_state = saved.get("training", {"frames": saved_settings.get("total_frames", 0)})
+            if "num_mini_batches" not in saved_settings and "minibatch_size" in saved_settings:
+                size = saved_settings["minibatch_size"]
+                frames = saved_settings.get("frames_per_batch")
+                if frames is None:
+                    frames = saved_settings.get("num_envs", defaults["num_envs"]) * saved_settings.get(
+                        "rollout_steps", defaults["rollout_steps"],
+                    )
+                saved_settings = {**saved_settings, "num_mini_batches": (frames + size - 1) // size}
+        for name, default in defaults.items():
+            if getattr(args, name) is None:
+                setattr(args, name, saved_settings.get(name, default) if name != "updates" else default)
+        settings = PPOTraining(**{name: getattr(args, name) for name in training_defaults})
+        for name in ("num_envs", "hidden_size", "cpu_threads"):
+            if getattr(args, name) < 1:
+                raise ValueError(f"{name} must be positive.")
+        frames_per_batch = settings.frames_per_batch(args.num_envs)
+        device = torch.device(args.device)
+        if device.type == "cuda" and not torch.cuda.is_available():
+            raise ValueError("CUDA training requires a CUDA-enabled PyTorch build and an available GPU.")
+        if device.type == "cpu":
+            torch.set_num_threads(args.cpu_threads)
+        torch.manual_seed(args.seed)
+
+        track = load_track(args.track).to(device=device, dtype=torch.float32)
+        vehicle = POINT_MASS_MODELS[args.vehicle](
+            mass=args.mass, max_fx=args.max_fx, max_fy=args.max_fy, dt=args.physics_dt,
+        )
+        env = RacingEnv(
+            track, vehicle, num_envs=args.num_envs, controller_dt=args.controller_dt,
+            start_speed=args.start_speed, episode_seconds=args.episode_seconds,
+            command_smoothing=args.command_smoothing,
+        )
+        env.set_seed(args.seed)
+        track_path = Path(args.track)
+        configuration = {
+            **{name: value for name, value in vars(args).items() if name not in {"config", "output_dir"}},
+            "track": str(track_path.resolve()) if track_path.is_file() else args.track,
+            "resume": saved is not None,
+            "checkpoint": str(resume_path.expanduser().resolve()) if resume_path is not None else None,
+            "frames_per_batch": frames_per_batch,
+            "total_frames": frames_per_batch * settings.updates + (resume_state["frames"] if resume_state else 0),
+        }
+        controller = PPOController(
+            track, vehicle.max_fx, vehicle.max_fy, hidden_size=args.hidden_size, configuration=configuration,
+        )
+        if saved is not None:
+            controller.restore(saved)
+            controller.configuration = configuration
+            logger.info("Resuming PPO from %s", resume_path)
+        if args.output_dir is None:
+            PPO_RUNS.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            output = Path(tempfile.mkdtemp(prefix=f"{stamp}-", dir=PPO_RUNS))
+        else:
+            output = args.output_dir
+            output.mkdir(parents=True)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        parser.error(str(exc))
+
+    logger.info("Training PPO on %s with %d %s vehicles", env.device, args.num_envs, args.vehicle)
+    if args.wandb_mode == "online" and not os.environ.get("WANDB_API_KEY"):
+        env_file = Path(__file__).resolve().with_name(".env")
+        api_key = dotenv_values(env_file, interpolate=False).get("WANDB_API_KEY")
+        if api_key:
+            os.environ["WANDB_API_KEY"] = api_key
+    with wandb.init(
+        project=args.wandb_project, entity=args.wandb_entity, mode=args.wandb_mode,
+        name=output.name, dir=output.resolve(), config=configuration,
+    ) as run:
+        training = train_ppo(
+            controller, env, settings, lambda metrics, frames: run.log(metrics, step=frames), resume=resume_state,
+        )
+    checkpoint = output / "policy.pt"
+    controller.save(checkpoint, training=training)
+    LATEST_PPO_CHECKPOINT.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=LATEST_PPO_CHECKPOINT.parent) as directory:
+        latest = Path(directory) / LATEST_PPO_CHECKPOINT.name
+        shutil.copyfile(checkpoint, latest)
+        latest.replace(LATEST_PPO_CHECKPOINT)
+    logger.info("Updated the PPO playback checkpoint at %s", LATEST_PPO_CHECKPOINT)
+    print(checkpoint.resolve())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

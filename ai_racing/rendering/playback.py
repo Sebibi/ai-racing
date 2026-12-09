@@ -4,6 +4,7 @@ from collections.abc import Iterable, Iterator
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pyqtgraph as pg
@@ -15,6 +16,9 @@ from ai_racing.tracks import Track
 
 from .playback_scene import BACKGROUND, DRIVEN, PlaybackScene, add_circuit, add_telemetry_plots
 from .timeline import DEFAULT_CAMERA_WIDTH_M, PlaybackTimeline
+
+if TYPE_CHECKING:
+    from .controller_overlays import ControllerOverlay
 
 
 def save_plots(path: Path, track: Track, line: np.ndarray, rollout: Rollout) -> None:
@@ -51,6 +55,7 @@ def save_video(
     playback_rate: float,
     camera_width: float = DEFAULT_CAMERA_WIDTH_M,
     acceleration_envelope: np.ndarray | None = None,
+    overlay: "ControllerOverlay | None" = None,
 ) -> None:
     timeline = PlaybackTimeline.from_rollout(
         rollout, fps=fps, playback_rate=playback_rate, camera_width=camera_width
@@ -59,6 +64,7 @@ def save_video(
         track, line, rollout, timeline, reference_speed=reference_speed,
         acceleration_limits=acceleration_limits, camera_width=camera_width, playback_rate=playback_rate,
         acceleration_envelope=acceleration_envelope,
+        overlay=overlay,
     )
     scene.window.show()
     pg.mkQApp().processEvents()

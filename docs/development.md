@@ -10,6 +10,7 @@ test suite runs when a CUDA-enabled build is available.
 | --- | --- |
 | Track geometry, splines, or CSVs | `uv run --locked python -m pytest tests/tracks` |
 | Controller, physics, timing, or telemetry | `uv run --locked python -m pytest tests/controllers tests/simulation` |
+| PPO training or checkpoint handoff | `uv run --locked python -m pytest tests/experiments tests/simulation/test_racing_env.py` |
 | Planner, traction constraints, or plan export | `uv run --locked python -m pytest tests/planning tests/simulation` |
 | Camera, frame sampling, or speed colors | `uv run --locked python -m pytest tests/rendering` |
 
@@ -17,6 +18,29 @@ Use `uv run --locked python -m pytest` for a full check. The planner tests
 include an analytic circle case, saved speed-profile loading, and
 between-node traction checks. The simulation tests cover mismatched physics
 and control periods. Tests run without opening a Qt window.
+
+## Benchmark physics and PPO throughput
+
+```sh
+uv run --locked python benchmark_physics.py --cpu-threads 1 4 16
+uv run --locked python benchmark_training.py --cpu-threads 1 4 16
+```
+
+Both scripts compare a grid of `--num-envs` batch sizes and `--cpu-threads`
+counts. `Speedup` is relative to one car and one thread. `Thread gain` is
+relative to one thread at the same batch size. The table reports the median
+and range across repeated timed trials after warmup.
+
+The physics benchmark runs the same initial states and force commands through
+the vehicle model in each trial and checks that final states agree with the
+serial run. The PPO benchmark uses the real environment and optimizer with
+fixed transitions per update, number of minibatches, and epochs. Larger environment
+batches give shorter per-car rollouts at the same update size. The training
+benchmark measures throughput and runs without W&B or checkpoint writes.
+
+To match a rollout of 64 cars at 128 steps per car, use
+`benchmark_training.py --num-envs 64 --frames-per-update 8192 --cpu-threads 1 16`.
+Both scripts also accept `--device cuda` with a CUDA-enabled PyTorch build.
 
 ## Short playback check
 

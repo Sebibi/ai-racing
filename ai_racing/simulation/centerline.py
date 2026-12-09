@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable, Iterator
 from fractions import Fraction
 
 import torch
@@ -9,6 +10,20 @@ from ai_racing.controllers import Controller
 from ai_racing.tracks import RacingLine, Track
 
 from .point_mass import PointMass
+
+
+def period_ticks(outer_dt: float, inner_dt: float) -> tuple[int, int]:
+    # An integer clock keeps coincident ticks aligned over long rollouts.
+    ratio = Fraction(str(outer_dt)) / Fraction(str(inner_dt))
+    return ratio.numerator, ratio.denominator
+
+
+def split_ticks(remaining: int, period: int, phase: int) -> Iterator[tuple[int, int]]:
+    while remaining:
+        ticks = min(remaining, period - phase)
+        yield ticks, phase
+        remaining -= ticks
+        phase = (phase + ticks) % period
 
 
 class CenterlineReference:
@@ -71,6 +86,29 @@ class CenterlineReference:
             station = station + step
         return station
 
+    def initial_state(self, station: Tensor) -> TensorDict:
+        reference = self.sample(station)
+        yaw = reference["yaw"]
+        heading = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
+        return TensorDict(
+            {
+                "position": reference["position"],
+                "yaw": yaw,
+                "velocity": reference["speed"][..., None] * heading,
+                "local_acceleration": torch.zeros_like(heading),
+                "station": station.to(yaw),
+            },
+            batch_size=reference.batch_size,
+            device=reference.device,
+        )
+
+    def advance(
+        self, vehicle: PointMass, state: TensorDictBase, force: Tensor, *, dt: float | None = None
+    ) -> TensorDict:
+        next_state = vehicle.step(state, force, dt=dt)
+        station = self.project(next_state["position"], state["station"])
+        return next_state.set("station", station)
+
 
 class CenterlineSimulation:
     """Run independent vehicles that share a model, controller, and reference."""
@@ -91,56 +129,41 @@ class CenterlineSimulation:
         self.controller = controller
         self.reference = reference
         self.controller_dt = controller_dt
-        # A shared integer clock keeps coincident ticks aligned over long rollouts.
-        ratio = Fraction(str(vehicle.dt)) / Fraction(str(controller_dt))
-        self._physics_ticks = ratio.numerator
-        self._control_ticks = ratio.denominator
+        self._physics_ticks, self._control_ticks = period_ticks(vehicle.dt, controller_dt)
 
     def reset(self, station: Tensor) -> TensorDict:
         """Initialize each vehicle on the reference line at reference speed."""
-        reference = self.reference.sample(station)
-        yaw = reference["yaw"]
-        heading = torch.stack((torch.cos(yaw), torch.sin(yaw)), dim=-1)
+        state = self.reference.initial_state(station)
         self.controller.reset()
-        return TensorDict(
-            {
-                "position": reference["position"],
-                "yaw": yaw,
-                "velocity": reference["speed"][..., None] * heading,
-                "station": station.to(yaw),
-            },
-            batch_size=reference.batch_size,
-            device=reference.device,
-        )
+        return state
 
-    def step(self, state: TensorDictBase) -> TensorDict:
-        """Advance by one physics period, updating control at its own ticks."""
+    def step(
+        self, state: TensorDictBase, *, on_control: Callable[[float, TensorDictBase], None] | None = None,
+    ) -> TensorDict:
+        """Advance one physics period and optionally report control inputs and their time offsets."""
         if self._physics_ticks == self._control_ticks:
-            return self._advance(state, self._control(state))
+            return self.reference.advance(self.vehicle, state, self._control(state, on_control, 0.0))
 
         phase = state.get_non_tensor("_control_phase", 0)
         force = state.get("_held_force")
-        remaining = self._physics_ticks
-        while remaining:
-            if phase == 0:
-                force = self._control(state)
+        elapsed_ticks = 0
+        for ticks, segment_phase in split_ticks(self._physics_ticks, self._control_ticks, phase):
+            if segment_phase == 0:
+                offset = self.vehicle.dt * (elapsed_ticks / self._physics_ticks)
+                force = self._control(state, on_control, offset)
             assert force is not None
-            ticks = min(remaining, self._control_ticks - phase)
             dt = self.vehicle.dt * (ticks / self._physics_ticks)
-            state = self._advance(state, force, dt=dt)
-            remaining -= ticks
-            phase = (phase + ticks) % self._control_ticks
+            state = self.reference.advance(self.vehicle, state, force, dt=dt)
+            elapsed_ticks += ticks
 
+        phase = (phase + self._physics_ticks) % self._control_ticks
         return state.set("_held_force", force).set_non_tensor("_control_phase", phase)
 
-    def _control(self, state: TensorDictBase) -> Tensor:
+    def _control(
+        self, state: TensorDictBase, on_control: Callable[[float, TensorDictBase], None] | None, offset: float,
+    ) -> Tensor:
         reference = self.reference.sample(state["station"])
         observation = state.exclude("_held_force", "_control_phase").set("reference", reference)
+        if on_control is not None:
+            on_control(offset, observation)
         return self.controller.step(observation)
-
-    def _advance(
-        self, state: TensorDictBase, force: Tensor, *, dt: float | None = None
-    ) -> TensorDict:
-        next_state = self.vehicle.step(state, force, dt=dt)
-        station = self.reference.project(next_state["position"], state["station"])
-        return next_state.set("station", station)

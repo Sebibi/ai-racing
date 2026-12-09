@@ -12,12 +12,14 @@ dependencies = [
     "pyqtgraph>=0.14.0",
     "pyside6>=6.12.1",
     "pytest>=9.2.0",
+    "python-dotenv>=1.2.4",
     "pyyaml>=6.0.4",
     "scipy>=1.18.1",
     "tensordict>=0.15.6",
     "torch>=2.15.0",
     "torchrl>=0.15.0",
     "tqdm>=4.66.5",
+    "wandb>=0.31.3",
 ]
 
 [tool.uv.sources]

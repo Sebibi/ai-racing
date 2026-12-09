@@ -1,0 +1,159 @@
+import pickle
+from pathlib import Path
+
+import torch
+from tensordict import TensorDict, TensorDictBase
+from tensordict.nn import TensorDictModule
+from torch import Tensor, nn
+from torch.distributions import Independent, Normal, TransformedDistribution
+from torchrl.modules import NormalParamExtractor, ProbabilisticActor
+from torchrl.modules.distributions.continuous import SafeTanhTransform
+
+from ai_racing.tracks import Track
+
+from .base import Controller
+
+PPO_RUNS = Path(__file__).resolve().parents[2] / "runs" / "training" / "ppo"
+LATEST_PPO_CHECKPOINT = PPO_RUNS / "latest.pt"
+
+_LOOKAHEAD_METERS = (2.0, 5.0, 10.0, 15.0, 25.0, 50.0, 100.0, 200.0, 400.0)
+PPO_FEATURES = 8 + 2 * len(_LOOKAHEAD_METERS)
+
+
+class _TanhNormal(TransformedDistribution):
+    """Fixed unit bounds avoid per-call bound checks on the rollout device."""
+
+    def __init__(self, loc: Tensor, scale: Tensor) -> None:
+        base = Independent(Normal(loc, scale, validate_args=False), 1, validate_args=False)
+        super().__init__(base, SafeTanhTransform(), validate_args=False)
+
+    @property
+    def deterministic_sample(self) -> Tensor:
+        return self.transforms[0](self.base_dist.mean)
+
+
+class RacingFeatures(nn.Module):
+    """Track-relative inputs shared by PPO collection and playback."""
+
+    def __init__(self, track: Track) -> None:
+        super().__init__()
+        self.track = track
+        self.register_buffer("lookahead", track.lap_length.new_tensor(_LOOKAHEAD_METERS))
+
+    def sample_lookahead(self, station: Tensor) -> Tensor:
+        """Return the world XY points used by the lookahead features."""
+        return self.track.sample_center(station[..., None] + self.lookahead)
+
+    def forward(self, state: TensorDictBase) -> tuple[Tensor, Tensor, Tensor]:
+        station = state["station"]
+        center, left_edge, right_edge = self.track.sample(station)
+        tangent = self.track.sample_center(station, derivative=1)
+        forward = tangent / tangent.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        left = torch.stack((-forward[..., 1], forward[..., 0]), dim=-1)
+        left_width = ((left_edge - center) * left).sum(dim=-1).clamp_min(0.01)
+        right_width = ((center - right_edge) * left).sum(dim=-1).clamp_min(0.01)
+        offset = ((state["position"] - center) * left).sum(dim=-1)
+        relative_offset = offset / torch.where(offset >= 0, left_width, right_width)
+        heading = state["yaw"] - torch.atan2(forward[..., 1], forward[..., 0])
+        speed = state["velocity"].norm(dim=-1)
+        local = torch.stack(
+            (speed / 50.0, relative_offset, heading.cos(), heading.sin(),
+             left_width / 10.0, right_width / 10.0),
+            dim=-1,
+        )
+        preview = self.sample_lookahead(station) - center[..., None, :]
+        preview_forward = (preview * forward[..., None, :]).sum(dim=-1) / self.lookahead
+        preview_left = (preview * left[..., None, :]).sum(dim=-1) / self.lookahead
+        acceleration = state.get("local_acceleration")
+        if acceleration is None:
+            acceleration = torch.zeros_like(state["velocity"])
+        features = torch.cat((local, preview_forward, preview_left, acceleration / 30.0), dim=-1)
+        return features, relative_offset, speed
+
+
+def ppo_mlp(hidden_size: int, output_size: int) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Linear(PPO_FEATURES, hidden_size), nn.Tanh(),
+        nn.Linear(hidden_size, hidden_size), nn.Tanh(),
+        nn.Linear(hidden_size, output_size),
+    )
+
+
+def read_ppo_checkpoint(path: Path) -> dict:
+    try:
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    except (pickle.UnpicklingError, EOFError) as exc:
+        raise ValueError(f"Invalid PPO checkpoint at {path}.") from exc
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("version") not in (1, 2)
+        or type(checkpoint.get("hidden_size")) is not int
+        or checkpoint["hidden_size"] <= 0
+        or not isinstance(checkpoint.get("actor"), dict)
+        or not isinstance(checkpoint.get("configuration"), dict)
+    ):
+        raise ValueError(f"Invalid PPO checkpoint at {path}.")
+    return checkpoint
+
+
+class PPOController(Controller):
+    """A bounded stochastic PPO actor with deterministic playback actions."""
+
+    def __init__(
+        self, track: Track, max_fx: float, max_fy: float, *, hidden_size: int = 64,
+        configuration: dict | None = None,
+    ) -> None:
+        self.features = RacingFeatures(track)
+        self.force_scale = track.lap_length.new_tensor((max_fx, max_fy))
+        self.configuration = dict(configuration or {})
+        self.hidden_size = hidden_size
+        self.actor = self._make_actor(hidden_size)
+
+    def _make_actor(self, hidden_size: int) -> ProbabilisticActor:
+        network = ppo_mlp(hidden_size, 4)
+        nn.init.orthogonal_(network[-1].weight, gain=0.01)
+        nn.init.zeros_(network[-1].bias)
+        parameters = nn.Sequential(network, NormalParamExtractor(scale_mapping="biased_softplus_0.5"))
+        return ProbabilisticActor(
+            TensorDictModule(
+                parameters.to(self.force_scale),
+                in_keys=["observation"], out_keys=["loc", "scale"],
+            ),
+            in_keys=["loc", "scale"],
+            distribution_class=_TanhNormal,
+            return_log_prob=True,
+        )
+
+    @torch.no_grad()
+    def step(self, observation: TensorDictBase) -> Tensor:
+        features, _, _ = self.features(observation)
+        inputs = TensorDict({"observation": features}, observation.batch_size, device=features.device)
+        return self.actor.get_dist(inputs).deterministic_sample * self.force_scale
+
+    def save(self, path: Path, *, training: dict | None = None) -> None:
+        checkpoint = {
+            "version": 2,
+            "hidden_size": self.hidden_size,
+            "actor": self.actor.state_dict(),
+            "configuration": self.configuration,
+        }
+        if training is not None:
+            checkpoint["training"] = training
+        torch.save(checkpoint, path)
+
+    def restore(self, checkpoint: dict) -> None:
+        hidden_size = checkpoint["hidden_size"]
+        if hidden_size != self.hidden_size:
+            self.actor = self._make_actor(hidden_size)
+            self.hidden_size = hidden_size
+        weights = checkpoint["actor"]
+        if checkpoint["version"] == 1:
+            # Acceleration was appended to the original inputs. Ignore it for older policies.
+            weights = weights.copy()
+            first_layer = "module.0.module.0.0.weight"
+            weights[first_layer] = torch.nn.functional.pad(weights[first_layer], (0, 2))
+        self.actor.load_state_dict(weights)
+        self.configuration = dict(checkpoint["configuration"])
+
+    def load(self, path: Path) -> None:
+        self.restore(read_ppo_checkpoint(path))

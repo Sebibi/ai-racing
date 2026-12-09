@@ -4,9 +4,18 @@ from math import ceil, isfinite
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from tensordict import TensorDictBase
 from tqdm import tqdm
 
 from .centerline import CenterlineSimulation
+
+
+@dataclass(frozen=True)
+class ControlTrace:
+    """Observations at actual control ticks, including ticks between physics samples."""
+
+    time: NDArray
+    observations: TensorDictBase
 
 
 @dataclass(frozen=True)
@@ -26,6 +35,7 @@ class Rollout:
     lap_length: float
     yaw: NDArray
     acceleration: NDArray
+    control: ControlTrace | None = None
 
     @property
     def target_speeds(self) -> NDArray:
@@ -64,7 +74,7 @@ class Rollout:
 
 
 @torch.no_grad()
-def record_rollout(simulation: CenterlineSimulation, seconds: float) -> Rollout:
+def record_rollout(simulation: CenterlineSimulation, seconds: float, *, record_controls: bool = False) -> Rollout:
     """Record one vehicle without transferring data during integration."""
     if not isfinite(seconds) or seconds <= 0:
         raise ValueError("Rollout duration must be finite and positive.")
@@ -74,8 +84,15 @@ def record_rollout(simulation: CenterlineSimulation, seconds: float) -> Rollout:
     steps = ceil(seconds / dt)
     state = simulation.reset(length.new_zeros(()))
     history = [state]
-    for _ in tqdm(range(steps), colour="green", desc="Rollout", unit="step", ncols=80):
-        state = simulation.step(state)
+    control_times = []
+    observations = []
+
+    def record_control(offset: float, observation: TensorDictBase) -> None:
+        control_times.append(step * dt + offset)
+        observations.append(observation)
+
+    for step in tqdm(range(steps), colour="green", desc="Rollout", unit="step", ncols=80):
+        state = simulation.step(state, on_control=record_control if record_controls else None)
         history.append(state)
 
     position, velocity, station, yaw = (
@@ -107,4 +124,5 @@ def record_rollout(simulation: CenterlineSimulation, seconds: float) -> Rollout:
         lap_length=length.item(),
         yaw=yaw.cpu().numpy(),
         acceleration=acceleration.cpu().numpy(),
+        control=ControlTrace(np.asarray(control_times), torch.stack(observations).cpu()) if record_controls else None,
     )

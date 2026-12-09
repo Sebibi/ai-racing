@@ -31,6 +31,22 @@ def test_rollout_records_applied_acceleration_in_the_vehicle_frame() -> None:
     torch.testing.assert_close(applied, expected.expand_as(applied))
 
 
+def test_control_trace_records_ticks_between_physics_samples() -> None:
+    track = circle(radius=30)
+    vehicle = PointMass(dt=0.04)
+    controller = ConstantForceController(mass=vehicle.mass)
+    simulation = CenterlineSimulation(vehicle, controller, CenterlineReference(track, 7), controller_dt=0.03)
+    rollout = record_rollout(simulation, 0.16, record_controls=True)
+
+    assert rollout.control is not None
+    assert rollout.control.time == pytest.approx([0, .03, .06, .09, .12, .15])
+    positions = rollout.control.observations["position"]
+    torch.testing.assert_close(positions[[0, 4]], torch.from_numpy(rollout.position[[0, 3]]))
+    control_distance = (positions[1] - positions[0]).norm()
+    physics_distance = (torch.from_numpy(rollout.position[1]) - positions[0]).norm()
+    assert 0 < control_distance < physics_distance
+
+
 def test_records_lap_time_from_progress_crossing() -> None:
     track = circle(radius=10, track_width=4)
     vehicle = PointMass()

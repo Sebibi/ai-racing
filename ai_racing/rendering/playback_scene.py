@@ -1,6 +1,7 @@
 """Shared telemetry plots and the overhead playback scene."""
 
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pyqtgraph as pg
@@ -12,6 +13,9 @@ from ai_racing.tracks import Track
 from .speed_colors import SpeedScale
 from .timeline import PlaybackTimeline
 from .track import plot_track
+
+if TYPE_CHECKING:
+    from .controller_overlays import ControllerOverlay
 
 BACKGROUND = "#111925"
 DRIVEN = "#45ceff"
@@ -108,11 +112,13 @@ class PlaybackScene:
         camera_width: float,
         playback_rate: float,
         acceleration_envelope: np.ndarray | None = None,
+        overlay: "ControllerOverlay | None" = None,
     ) -> None:
         self._rollout = rollout
         self._timeline = timeline
         self._camera_width = camera_width
         self._playback_rate = playback_rate
+        self._overlay = overlay
         scale = SpeedScale.from_speeds(rollout.speed, reference_speed)
         colormap = pg.ColorMap([0, 0.5, 1], _SPEED_COLORS)
         colors = colormap.map(np.linspace(0, 1, _SPEED_COLOR_COUNT), mode="qcolor")
@@ -147,6 +153,8 @@ class PlaybackScene:
         views.addItem(legend, row=1, col=0, colspan=2)
         minimap = views.addPlot(row=2, col=0, title="Track overview")
         self._map_car = _add_minimap(minimap, center, start)
+        if self._overlay is not None:
+            self._overlay.attach(chase, minimap)
         traction = views.addPlot(row=2, col=1, title="Traction envelope")
         self._grip_marker = _add_traction_envelope(
             traction, acceleration_limits, rollout.acceleration, acceleration_envelope
@@ -171,6 +179,8 @@ class PlaybackScene:
         self._car.setRotation(math.degrees(timeline.yaw[frame]))
         self._car.setBrush(brush)
         self._map_car.setData(x=[position[0]], y=[position[1]], brush=brush)
+        if self._overlay is not None:
+            self._overlay.seek(time)
         start, end = np.searchsorted(self._rollout.time, [time - _TRAIL_WINDOW_S, time])
         trail = np.vstack((self._rollout.position[start:end], position))
         self._trail.setData(*trail.T)

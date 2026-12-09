@@ -14,20 +14,55 @@ plan:
   output_dir: null
   view: true
 
+train:
+  controller: ppo
+  device: cpu
+  num_envs: 4096
+  physics_dt: 0.1
+  controller_dt: 0.1
+  start_speed: 18.0
+
+  command_smoothing: 0.05
+
+  updates: 200
+  episode_seconds: 300.0
+  rollout_steps: 24
+
+  num_mini_batches: 4
+  ppo_epochs: 5
+  learning_rate: 1.0e-3
+  desired_kl: 0.01
+
+  gamma: 0.99
+  gae_lambda: 0.95
+
+  wandb_project: ai-racing
+  wandb_mode: online
+  cpu_threads: 4
+
 play:
-  controller: stanley
+  # Stanley
+  # controller: stanley
+  # checkpoint: null
+  # reference: opt
+  # racing_line: runs/planning/spielberg_latest
+  # physics_dt: 0.02
+  # controller_dt: 0.02
+
+  # PPO uses the centerline and can load its starting speed and time steps from the checkpoint.
+  controller: ppo
   checkpoint: null
-  # reference: centerline
-  # racing_line: null
-  reference: opt
-  racing_line: runs/planning/spielberg_latest
+  reference: centerline
+  racing_line: null
+  physics_dt: 0.1
+  controller_dt: 0.1
+
+  
   speed: null
   seconds: null
   device: cpu
-  physics_dt: 0.02
-  controller_dt: 0.02
   render: true
   fps: 10
   playback_rate: 2.0
-  camera_width: 140.0
+  camera_width: 180.0
   output_dir: null
