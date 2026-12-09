@@ -83,25 +83,35 @@ def test_reset_without_a_reference_lap_starts_on_the_centerline() -> None:
     assert (reset["episode_steps"] == 0).all()
 
 
-def test_command_smoothing_uses_each_cars_previous_action_and_clears_on_reset() -> None:
+def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
+    vehicle = PointMass()
     env = RacingEnv(
-        circle(), PointMass(), num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1,
+        circle(), vehicle, num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1,
         command_smoothing=0.2,
     )
     state = env.reset()
-    action = state["position"].new_tensor([[0.5, 0.0], [0.5, 0.0]])
-    state = env.step(state.set("action", action))["next"]
+    action = state["position"].new_tensor([[0.9, 0.0], [-0.9, 0.25]])
+    transition = env.step(state.set("action", action))
+    state = transition["next"]
     penalty_key = ("reward_terms", "command_smoothing")
+    command = action.new_tensor([[1.0, 0.0], [-1.0, 0.25]])
+    torch.testing.assert_close(transition["action"], action.new_tensor([[0.9, 0.0], [-0.9, 0.25]]))
+    torch.testing.assert_close(state["previous_action"], command)
+    torch.testing.assert_close(state["local_acceleration"], vehicle.limit_force(command * env.force_scale) / vehicle.mass)
+    torch.testing.assert_close(state[penalty_key], action.new_zeros(2))
+
+    action = action.new_tensor([[0.98, 0.0], [-0.98, 0.25]])
+    state = env.step(state.set("action", action))["next"]
     torch.testing.assert_close(state[penalty_key], action.new_zeros(2))
 
     state["episode_steps"][0] = env.max_steps - 1
-    action = action.new_tensor([[-0.5, 0.5], [0.5, 0.0]])
+    action = action.new_tensor([[-0.9, 0.5], [-0.9, 0.25]])
     transition, state = env.step_and_maybe_reset(state.set("action", action))
-    torch.testing.assert_close(transition["next", *penalty_key], action.new_tensor([-0.25, 0.0]))
-    torch.testing.assert_close(state["previous_action"], action.new_tensor([[0.0, 0.0], [0.5, 0.0]]))
+    torch.testing.assert_close(transition["next", *penalty_key], action.new_tensor([-0.85, 0.0]))
+    torch.testing.assert_close(state["previous_action"], action.new_tensor([[0.0, 0.0], [-1.0, 0.25]]))
 
     state = env.step(state.set("action", -action))["next"]
-    torch.testing.assert_close(state[penalty_key], action.new_tensor([0.0, -0.2]))
+    torch.testing.assert_close(state[penalty_key], action.new_tensor([0.0, -0.85]))
 
 
 def test_control_steps_match_playback_with_independent_periods() -> None:
@@ -115,8 +125,9 @@ def test_control_steps_match_playback_with_independent_periods() -> None:
     torch.testing.assert_close(state["local_acceleration"], torch.zeros((2, 2), dtype=torch.float64))
 
     for _ in range(2):
+        action = controller.actor.get_dist(state).deterministic_sample
         force = controller.step(state)
-        state = env.step(state.set("action", force / controller.force_scale))["next"]
+        state = env.step(state.set("action", action))["next"]
         acceleration = vehicle.limit_force(force) / vehicle.mass
         torch.testing.assert_close(state["local_acceleration"], acceleration)
         torch.testing.assert_close(state["observation"][..., -2:], acceleration / 30)

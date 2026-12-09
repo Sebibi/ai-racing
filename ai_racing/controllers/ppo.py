@@ -1,3 +1,4 @@
+import math
 import pickle
 from pathlib import Path
 
@@ -15,10 +16,22 @@ from .base import Controller
 
 PPO_RUNS = Path(__file__).resolve().parents[2] / "runs" / "training" / "ppo"
 LATEST_PPO_CHECKPOINT = PPO_RUNS / "latest.pt"
+DEFAULT_LONGITUDINAL_GAIN = 1.15
 
 _LOOKAHEAD_METERS = (2.0, 5.0, 10.0, 15.0, 25.0, 50.0, 100.0, 200.0, 400.0)
 PPO_FEATURES = 8 + 4 * len(_LOOKAHEAD_METERS)
 _PPO_CHECKPOINT_VERSION = 3
+
+
+def validate_longitudinal_gain(gain: float) -> None:
+    if not math.isfinite(gain) or gain <= 0:
+        raise ValueError("longitudinal_gain must be finite and positive.")
+
+
+def map_ppo_action(action: Tensor, longitudinal_gain: float) -> Tensor:
+    """Map a sampled action to the normalized command before traction limiting."""
+    fx, fy = action.unbind(dim=-1)
+    return torch.stack(((fx * longitudinal_gain).clamp(-1, 1), fy), dim=-1)
 
 
 class _TanhNormal(TransformedDistribution):
@@ -112,9 +125,14 @@ class PPOController(Controller):
     ) -> None:
         self.features = RacingFeatures(track)
         self.force_scale = track.lap_length.new_tensor((max_fx, max_fy))
-        self.configuration = dict(configuration or {})
+        self.configuration = {"longitudinal_gain": DEFAULT_LONGITUDINAL_GAIN, **(configuration or {})}
+        validate_longitudinal_gain(self.longitudinal_gain)
         self.hidden_size = hidden_size
         self.actor = self._make_actor(hidden_size)
+
+    @property
+    def longitudinal_gain(self) -> float:
+        return self.configuration.get("longitudinal_gain", 1.0)
 
     def _make_actor(self, hidden_size: int) -> ProbabilisticActor:
         network = ppo_mlp(hidden_size, 4)
@@ -135,7 +153,8 @@ class PPOController(Controller):
     def step(self, observation: TensorDictBase) -> Tensor:
         features, _, _ = self.features(observation)
         inputs = TensorDict({"observation": features}, observation.batch_size, device=features.device)
-        return self.actor.get_dist(inputs).deterministic_sample * self.force_scale
+        action = self.actor.get_dist(inputs).deterministic_sample
+        return map_ppo_action(action, self.longitudinal_gain) * self.force_scale
 
     def save(self, path: Path, *, training: dict | None = None) -> None:
         checkpoint = {
@@ -148,15 +167,17 @@ class PPOController(Controller):
             checkpoint["training"] = training
         torch.save(checkpoint, path)
 
-    def restore(self, checkpoint: dict) -> None:
+    def restore(self, checkpoint: dict, *, configuration: dict | None = None) -> None:
         if checkpoint.get("version") != _PPO_CHECKPOINT_VERSION:
             raise ValueError("Incompatible PPO checkpoint version. Train a fresh policy for boundary lookahead.")
+        configuration = checkpoint["configuration"] if configuration is None else configuration
+        validate_longitudinal_gain(configuration.get("longitudinal_gain", 1.0))
         hidden_size = checkpoint["hidden_size"]
         if hidden_size != self.hidden_size:
             self.actor = self._make_actor(hidden_size)
             self.hidden_size = hidden_size
         self.actor.load_state_dict(checkpoint["actor"])
-        self.configuration = dict(checkpoint["configuration"])
+        self.configuration = dict(configuration)
 
     def load(self, path: Path) -> None:
         self.restore(read_ppo_checkpoint(path))

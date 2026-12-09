@@ -15,7 +15,7 @@ from dotenv import dotenv_values
 
 from ai_racing.config import parse_config_args, resolve_device, save_run_config
 from ai_racing.controllers import PPOController
-from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
+from ai_racing.controllers.ppo import DEFAULT_LONGITUDINAL_GAIN, LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
 from ai_racing.experiments.ppo import PPOTraining, train_ppo
 from ai_racing.logging import configure_logging
 from ai_racing.planning.artifacts import plan_csv_path, read_plan_reset_samples, read_plan_summary
@@ -36,6 +36,7 @@ def main() -> int:
         "max_fx": vehicle_defaults.max_fx, "max_fy": vehicle_defaults.max_fy, "physics_dt": vehicle_defaults.dt,
         "controller_dt": CenterlineSimulation.DEFAULT_CONTROLLER_DT, "start_speed": 18.0, "episode_seconds": 300.0,
         "command_smoothing": RacingEnv.DEFAULT_COMMAND_SMOOTHING, "num_envs": 64, "hidden_size": 64,
+        "longitudinal_gain": DEFAULT_LONGITUDINAL_GAIN,
         "reset_speed_reduction": RacingEnv.RESET_SPEED_REDUCTION,
         **training_defaults,
     }
@@ -55,8 +56,12 @@ def main() -> int:
     parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
     parser.add_argument("--episode-seconds", type=float, help="Time limit per episode in seconds.")
     parser.add_argument(
+        "--longitudinal-gain", type=float,
+        help="Multiplier on PPO throttle and brake before clipping (default for fresh training: 1.15).",
+    )
+    parser.add_argument(
         "--command-smoothing", type=float,
-        help="Penalty weight on squared changes in normalized force commands between control ticks.",
+        help="Penalty weight on squared changes in normalized force commands after gain and clipping.",
     )
     parser.add_argument("--device", default="cpu", help="PyTorch device for physics and PPO, such as auto or cuda:0.")
     parser.add_argument("--cpu-threads", type=int, default=1, help="PyTorch thread count for CPU training.")
@@ -86,7 +91,7 @@ def main() -> int:
     try:
         resume_path = args.checkpoint or (LATEST_PPO_CHECKPOINT if args.resume else None)
         saved = read_ppo_checkpoint(resume_path.expanduser()) if resume_path is not None else None
-        saved_settings = saved["configuration"] if saved is not None else {}
+        saved_settings = {"longitudinal_gain": 1.0, **saved["configuration"]} if saved is not None else {}
         resume_state = None
         if saved is not None:
             if args.hidden_size is not None and args.hidden_size != saved["hidden_size"]:
@@ -132,7 +137,7 @@ def main() -> int:
             track, vehicle, num_envs=args.num_envs, controller_dt=args.controller_dt,
             start_speed=args.start_speed, episode_seconds=args.episode_seconds,
             command_smoothing=args.command_smoothing, reset_samples=reset_samples,
-            reset_speed_reduction=args.reset_speed_reduction,
+            reset_speed_reduction=args.reset_speed_reduction, longitudinal_gain=args.longitudinal_gain,
         )
         env.set_seed(args.seed)
         track_path = Path(args.track)
@@ -152,8 +157,7 @@ def main() -> int:
             track, vehicle.max_fx, vehicle.max_fy, hidden_size=args.hidden_size, configuration=configuration,
         )
         if saved is not None:
-            controller.restore(saved)
-            controller.configuration = configuration
+            controller.restore(saved, configuration=configuration)
             logger.info("Resuming PPO from %s", resume_path)
         if args.output_dir is None:
             PPO_RUNS.mkdir(parents=True, exist_ok=True)

@@ -315,9 +315,13 @@ Without a plan, cars start at random points on the centerline at `--start-speed`
 The sampled centerline station becomes the start of the new episode. Cars learn
 from signed forward progress, a lap completion bonus, and penalties for lateral
 offset and leaving the track. A lap or an off-track excursion ends the episode.
-`--command-smoothing` penalizes squared changes in normalized forward and
-lateral force commands between control ticks. It defaults to 0.05, and 0 disables it.
-Smoothing starts with the second command of each episode.
+PPO multiplies its forward command by `--longitudinal-gain` and clips it to
+`[-1, 1]`. Fresh training defaults to a gain of 1.15. Playback and resumed
+training use the checkpoint's gain, with a fallback of 1.0 for older checkpoints.
+Set `--longitudinal-gain 1.0` to run a baseline without the gain.
+`--command-smoothing` penalizes squared changes in the normalized force commands
+after gain and clipping, before the traction limit. It defaults to 0.05, and 0
+disables it. Smoothing starts with the second command of each episode.
 `--episode-seconds` sets the time limit. The actor observes speed, heading,
 track widths, lateral offset, left and right boundary points at nine lookahead
 distances, and applied longitudinal and lateral acceleration from the latest

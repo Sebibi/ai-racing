@@ -24,6 +24,7 @@ train:
   racing_line: null  # Set to a saved plan, such as runs/planning/spielberg_latest.
   reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
 
+  longitudinal_gain: null  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
   command_smoothing: 0.05
 
   updates: 2000

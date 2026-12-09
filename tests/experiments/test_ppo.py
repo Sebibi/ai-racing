@@ -61,8 +61,9 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
 
     plotted = []
 
-    def capture_plot(_output, _track, reference, _vehicle, _controller, rollout, _args, _ffmpeg):
+    def capture_plot(_output, _track, reference, _vehicle, controller, rollout, _args, _ffmpeg):
         plotted.append(reference)
+        assert controller.longitudinal_gain == 1.0
         assert rollout.speed[0] == pytest.approx(14)
         assert rollout.lap_length == pytest.approx(track.lap_length.item())
         assert rollout.cross_track_error[0] == pytest.approx(0)
@@ -81,7 +82,7 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
     monkeypatch.setattr(play.shutil, "which", lambda _: "ffmpeg")
     monkeypatch.setattr(sys, "argv", [
         "play.py", "--controller", "ppo", "--checkpoint", str(checkpoint), "--reference", "opt",
-        "--racing-line", str(tmp_path), "--speed", "14", "--output-dir", str(output),
+        "--racing-line", str(tmp_path), "--speed", "14", "--longitudinal-gain", "1.0", "--output-dir", str(output),
     ])
 
     assert play.main() == 0
@@ -97,6 +98,7 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
     assert metrics["configuration"]["rollout_reference"] == "centerline"
     assert metrics["configuration"]["racing_line"] == str(line)
     assert metrics["configuration"]["vehicle_mass_kg"] == 800
+    assert metrics["configuration"]["longitudinal_gain"] == 1.0
 
 
 def test_training_publishes_policy_and_playback_uses_saved_settings(
@@ -132,6 +134,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None):
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
         torch.testing.assert_close(env.reset()["speed_mps"], torch.full((2,), 22.0))
+        assert controller.longitudinal_gain == env.longitudinal_gain
 
         def capture_metrics(metrics, frames):
             logged_metrics.append(metrics)
@@ -163,6 +166,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["device"] == "cpu"
     assert train_settings["racing_line"] == str(plan_csv)
     assert train_settings["reset_speed_reduction"] == 10
+    assert train_settings["longitudinal_gain"] == 1.15
 
     controller = PPOController(track, 12000, 24000)
     saved = read_ppo_checkpoint(latest)
@@ -173,6 +177,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert saved["configuration"]["num_mini_batches"] == 2
     assert saved["configuration"]["device"] == "cpu"
     assert saved["configuration"]["command_smoothing"] == 0.2
+    assert saved["configuration"]["longitudinal_gain"] == 1.15
     assert saved["configuration"]["racing_line"] == str(plan_csv)
     assert saved["configuration"]["reset_speed_reduction"] == 10
     assert any(not torch.equal(param, saved["actor"][key]) for key, param in initial_weights.items())
@@ -210,11 +215,15 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert play_settings["checkpoint"] == str(latest)
     assert play_settings["mass"] == 750
     assert play_settings["controller_dt"] == 0.03
+    assert play_settings["longitudinal_gain"] == 1.15
 
     legacy = tmp_path / "legacy.pt"
     controller.configuration.pop("num_mini_batches")
+    controller.configuration.pop("longitudinal_gain")
     controller.configuration["minibatch_size"] = 4
     controller.save(legacy)
+    controller.load(legacy)
+    assert controller.longitudinal_gain == 1.0
     for name, options, mass in (
         ("resumed", ["--resume"], 750),
         ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800),
@@ -235,6 +244,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         assert continued["configuration"]["track"] == "oval"
         assert continued["configuration"]["mass"] == mass
         assert continued["configuration"]["num_mini_batches"] == 2
+        assert continued["configuration"]["longitudinal_gain"] == (1.15 if name == "resumed" else 1.0)
         assert continued["training"]["frames"] == 16
         optimizer = continued["training"]["optimizer"]
         assert optimizer["param_groups"][0]["lr"] == 0.0001

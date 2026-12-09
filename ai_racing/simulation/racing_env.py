@@ -6,7 +6,13 @@ from torch import Tensor
 from torchrl.data import Bounded, Categorical, Composite, Unbounded
 from torchrl.envs import EnvBase
 
-from ai_racing.controllers.ppo import PPO_FEATURES, RacingFeatures
+from ai_racing.controllers.ppo import (
+    DEFAULT_LONGITUDINAL_GAIN,
+    PPO_FEATURES,
+    RacingFeatures,
+    map_ppo_action,
+    validate_longitudinal_gain,
+)
 from ai_racing.tracks import Track
 
 from .centerline import CenterlineReference, period_ticks, split_ticks
@@ -23,6 +29,7 @@ class RacingEnv(EnvBase):
         self, track: Track, vehicle: PointMass, *, num_envs: int, controller_dt: float,
         start_speed: float, episode_seconds: float, command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
         reset_samples: Tensor | None = None, reset_speed_reduction: float = RESET_SPEED_REDUCTION,
+        longitudinal_gain: float = DEFAULT_LONGITUDINAL_GAIN,
     ) -> None:
         if num_envs < 1:
             raise ValueError("num_envs must be positive.")
@@ -33,6 +40,7 @@ class RacingEnv(EnvBase):
             raise ValueError("command_smoothing must be finite and nonnegative.")
         if not math.isfinite(reset_speed_reduction) or reset_speed_reduction < 0:
             raise ValueError("reset_speed_reduction must be finite and nonnegative.")
+        validate_longitudinal_gain(longitudinal_gain)
 
         length = track.lap_length
         batch_size = torch.Size([num_envs])
@@ -42,6 +50,7 @@ class RacingEnv(EnvBase):
         self.features = RacingFeatures(track)
         self.controller_dt = controller_dt
         self.command_smoothing = command_smoothing
+        self.longitudinal_gain = longitudinal_gain
         self.max_steps = math.ceil(episode_seconds / controller_dt)
         self.register_buffer("lap_length", length)
         self.register_buffer("force_scale", length.new_tensor((vehicle.max_fx, vehicle.max_fy)))
@@ -139,8 +148,8 @@ class RacingEnv(EnvBase):
         return tensordict.update(tensordict.select(*initial.keys()).where(active, initial))
 
     def _step(self, tensordict: TensorDictBase) -> TensorDictBase:
-        action = tensordict["action"]
-        force = action * self.force_scale
+        command = map_ppo_action(tensordict["action"], self.longitudinal_gain)
+        force = command * self.force_scale
         state = tensordict
         for ticks, _ in split_ticks(self._control_ticks, self._physics_ticks, self._physics_phase):
             dt = self.vehicle.dt * (ticks / self._physics_ticks)
@@ -159,7 +168,7 @@ class RacingEnv(EnvBase):
         offset_penalty = 0.0 * -0.2 * offset.square()
         off_track_penalty = -20.0 * off_track.to(progress.dtype)
         lap_bonus = 0.0 * 10.0 * completed.to(progress.dtype)
-        command_change = (action - tensordict["previous_action"]).square().sum(dim=-1)
+        command_change = (command - tensordict["previous_action"]).square().sum(dim=-1)
         smoothing_penalty = -self.command_smoothing * command_change * (steps > 1)
         reward = progress_reward + offset_penalty + off_track_penalty + lap_bonus + smoothing_penalty
         return state.update({
@@ -173,7 +182,7 @@ class RacingEnv(EnvBase):
             },
             "episode_start": start,
             "episode_steps": steps,
-            "previous_action": action.clone(),
+            "previous_action": command,
             "episode_return": tensordict["episode_return"] + reward,
             "lap_completed": completed,
             "off_track": off_track,

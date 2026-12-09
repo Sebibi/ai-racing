@@ -41,6 +41,10 @@ def main() -> int:
     parser.add_argument("--mass", type=float, help="Vehicle mass in kg.")
     parser.add_argument("--max-fx", type=float, help="Longitudinal force limit in N.")
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
+    parser.add_argument(
+        "--longitudinal-gain", type=float,
+        help="Override the checkpoint's PPO throttle and brake gain before clipping.",
+    )
     parser.add_argument("--checkpoint", type=Path, help="Saved checkpoint. PPO defaults to the latest trained policy.")
     parser.add_argument(
         "--reference", choices=["opt", "centerline"], default="centerline",
@@ -80,6 +84,8 @@ def main() -> int:
         parser.error("--fps must be positive.")
     if args.racing_line is not None and args.reference != "opt":
         parser.error("--racing-line requires --reference opt.")
+    if args.longitudinal_gain is not None and args.controller != "ppo":
+        parser.error("--longitudinal-gain requires --controller ppo.")
     ffmpeg = shutil.which("ffmpeg") if args.render else None
     if args.render and ffmpeg is None:
         parser.error("FFmpeg is required on PATH to encode the MP4.")
@@ -97,6 +103,8 @@ def main() -> int:
                     parser.error("No latest PPO checkpoint. Run train.py or supply --checkpoint PATH.")
             ppo_checkpoint = read_ppo_checkpoint(args.checkpoint)
             training = ppo_checkpoint["configuration"]
+            if args.longitudinal_gain is None:
+                args.longitudinal_gain = training.get("longitudinal_gain", 1.0)
         line_file = plan_csv_path(args.racing_line) if args.racing_line is not None else None
         plan_summary = read_plan_summary(line_file) if line_file is not None else None
         args.track = args.track or training.get("track") or (plan_summary["track"] if plan_summary else "spielberg")
@@ -147,7 +155,9 @@ def main() -> int:
             controller = PPOController(
                 track, vehicle.max_fx, vehicle.max_fy, hidden_size=ppo_checkpoint["hidden_size"],
             )
-            controller.restore(ppo_checkpoint)
+            controller.restore(
+                ppo_checkpoint, configuration={**training, "longitudinal_gain": args.longitudinal_gain},
+            )
         simulation = CenterlineSimulation(vehicle, controller, reference, controller_dt=controller_dt)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
@@ -189,6 +199,7 @@ def main() -> int:
         "vehicle_mass_kg": vehicle.mass,
         "max_fx_n": vehicle.max_fx,
         "max_fy_n": vehicle.max_fy,
+        "longitudinal_gain": args.longitudinal_gain,
         "physics_dt_s": vehicle.dt,
         "controller_dt_s": simulation.controller_dt,
         "reference": args.reference,
