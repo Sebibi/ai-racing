@@ -16,6 +16,13 @@ _LAP_TIME_LIMIT_FACTOR = 3
 _ROLLOUT_BLOCK_STEPS = 64
 
 
+def cross_track_error(position: torch.Tensor, reference: TensorDictBase) -> torch.Tensor:
+    """Measure signed lateral offset from the sampled trajectory in meters."""
+    yaw = reference["yaw"]
+    left = torch.stack((-yaw.sin(), yaw.cos()), dim=-1)
+    return ((position - reference["position"]) * left).sum(dim=-1)
+
+
 @dataclass(frozen=True)
 class ControlTrace:
     """Observations and forces at actual control ticks, including ticks between physics samples."""
@@ -170,9 +177,7 @@ def record_rollout(
         for key in ("position", "velocity", "station", "yaw")
     )
     desired = reference.sample(station)
-    reference_yaw = desired["yaw"]
-    left = torch.stack((-reference_yaw.sin(), reference_yaw.cos()), dim=-1)
-    offset = ((position - desired["position"]) * left).sum(dim=-1)
+    offset = cross_track_error(position, desired)
     speed = velocity.norm(dim=-1)
     target_speed = desired["speed"]
     ax_world, ay_world = (velocity.diff(dim=0) / dt).unbind(dim=-1)

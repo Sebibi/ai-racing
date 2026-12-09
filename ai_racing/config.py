@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 import yaml
 
-_SECTIONS = ("shared", "plan", "play", "train")
+_SECTIONS = ("shared", "plan", "play", "train", "tune")
 _PATH_OPTIONS = {"checkpoint", "racing_line", "output_dir"}
 
 
@@ -62,10 +62,10 @@ def _config_options(contents: str, directory: Path, section: str) -> list[str]:
     if data is None:
         return []
     if not isinstance(data, dict):
-        raise ValueError("Expected a mapping of shared, plan, play, and train settings.")
+        raise ValueError(f"Expected a mapping with sections from {', '.join(_SECTIONS)}.")
     for name, values in data.items():
         if name not in _SECTIONS:
-            raise ValueError(f"Unknown section {name!r}. Use shared, plan, play, or train.")
+            raise ValueError(f"Unknown section {name!r}. Use one of {', '.join(_SECTIONS)}.")
         if not isinstance(values, dict):
             raise ValueError(f"Section {name!r} must be a mapping.")
 

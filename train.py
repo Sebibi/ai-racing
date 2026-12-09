@@ -10,8 +10,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import torch
-import wandb
-from dotenv import dotenv_values
 
 from ai_racing.config import parse_config_args, resolve_device, save_run_config
 from ai_racing.controllers import PPOController
@@ -28,7 +26,20 @@ logger = logging.getLogger(__name__)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    selector.add_argument("--controller", choices=("ppo", "stanley"))
+    selection, remaining = selector.parse_known_args()
+    if selection.controller == "stanley":
+        from tune_stanley import main as tune_stanley
+
+        return tune_stanley(remaining)
+    return _train_ppo()
+
+
+def _train_ppo() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="For Stanley tuning options, run %(prog)s --controller stanley --help.",
+    )
     vehicle_defaults = PointMass()
     training_defaults = asdict(PPOTraining())
     defaults = {
@@ -171,6 +182,9 @@ def main() -> int:
         parser.error(str(exc))
 
     logger.info("Training PPO on %s with %d %s vehicles", env.device, args.num_envs, args.vehicle)
+    import wandb
+    from dotenv import dotenv_values
+
     if args.wandb_mode == "online" and not os.environ.get("WANDB_API_KEY"):
         env_file = Path(__file__).resolve().with_name(".env")
         api_key = dotenv_values(env_file, interpolate=False).get("WANDB_API_KEY")

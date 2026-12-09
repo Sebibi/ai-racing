@@ -40,8 +40,9 @@ uv run --locked python play.py --config config.yaml --reference opt \
 
 `shared` sets the track, vehicle, mass, and force limits. `plan` controls the
 optimizer and plot export. `train` configures PPO. `play` controls the rollout,
-reference, and video. Keys use underscores, such as `physics_dt` for
-`--physics-dt`. Command-line flags take priority, followed by the script's
+reference, and video. `tune` configures Stanley parameter optimization. Keys
+use underscores, such as `physics_dt` for `--physics-dt`. Command-line flags
+take priority, followed by the script's
 section and then `shared`. Set a script's key to `null` to use its normal
 fallback, including saved plan or policy settings during playback. Relative paths
 in YAML are resolved from the YAML file's directory. CLI paths are relative
@@ -248,6 +249,41 @@ Physics and control each default to 10 Hz. Both rollout scripts accept
 `--physics-dt` and `--controller-dt` in seconds. A force command is held until the
 next controller tick. When that tick falls inside a physics step, integration
 splits there and telemetry stays on the physics time grid.
+
+### Tune Stanley parameters
+
+Run the Optuna study against the saved Spielberg plan and replay the winning
+checkpoint with the same settings.
+
+```sh
+uv run --locked python train.py --controller stanley --config config_stanley.yaml \
+  --output-dir runs/tuning/stanley/spielberg
+uv run --locked python play.py --config config_stanley.yaml \
+  --checkpoint runs/tuning/stanley/spielberg/best_controller.json --no-render
+```
+
+The example uses `runs/planning/spielberg_latest`, which `plan.py` produces.
+Both `train.py --controller stanley` and `tune_stanley.py` read the `tune` YAML section.
+Use `--racing-line` for another saved plan or racing-line CSV. With CLI flags
+alone and no racing line, tuning follows the centerline at a target 18 m/s.
+`--speed` sets the initial speed as in playback.
+
+The study evaluates the default controller first, then searches effective
+wheelbase, cross-track gain, speed gain, and soft speed. By default it runs
+32 trials in physics batches of eight on the selected `--device`. Each car starts
+at the lap origin. The score combines lap time, `--tracking-weight` times RMS
+cross-track error, and `--control-smoothing` times the integral of squared
+normalized force rates. The defaults are 3 s/m and 0.05 s², respectively. Use
+`--control-smoothing 0` to score lap time and tracking error alone.
+The smoothing metric compares consecutive applied forces at controller ticks
+before the finish, with each force component normalized by its vehicle limit.
+Lap time is interpolated at the finish, and tracking error is measured through
+the first physics sample across the line. Trials that time out retain their
+partial progress and metrics. Only finishers qualify for the checkpoint.
+
+Runs under `runs/tuning/stanley/` save `trials.csv` with per-trial parameters,
+lap time, RMS and peak cross-track error, control slew cost, and status. `metrics.json` includes
+the baseline and winning trial. All results are local.
 
 ### Record and play a run
 
