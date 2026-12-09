@@ -46,7 +46,8 @@ def save_plots(
         lap_label = f"0 completed laps · {rollout.time[-1]:.2f} s elapsed"
     window.addLabel(lap_label, row=0, col=0, colspan=2, color="#e0e9f4", size="14pt")
 
-    views = window.addLayout(row=1, col=0, rowspan=3)
+    plots = add_telemetry_plots(window, rollout, row=1, col=1)
+    views = window.addLayout(row=1, col=0, rowspan=len(plots))
     views.layout.setRowStretchFactor(0, 3)
     views.layout.setRowStretchFactor(1, 2)
     diagram = views.addPlot(row=0, col=0, title="Driven path and reference")
@@ -62,8 +63,7 @@ def save_plots(
         x=ay, y=ax, size=4, pen=None, brush=pg.mkBrush(69, 206, 255, 120), name="Applied acceleration",
     ), ignoreBounds=True)
 
-    _, _, time_plot = add_telemetry_plots(window, rollout, row=1, col=1)
-    time_plot.setXRange(rollout.time[0], rollout.time[-1], padding=0)
+    plots[-1].setXRange(rollout.time[0], rollout.time[-1], padding=0)
     window.show()
     pg.mkQApp().processEvents()
     try:

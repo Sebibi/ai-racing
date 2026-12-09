@@ -7,7 +7,7 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from ai_racing.simulation.rollout import Rollout
+from ai_racing.simulation.rollout import ControlTrace, Rollout
 from ai_racing.tracks import Track
 
 from .speed_colors import SpeedScale
@@ -48,18 +48,25 @@ def add_circuit(
 
 def add_telemetry_plots(
     window: pg.GraphicsLayoutWidget, rollout: Rollout, *, row: int, col: int
-) -> tuple[pg.PlotItem, pg.PlotItem, pg.PlotItem]:
-    """Build the same speed, acceleration, and error plots for reports and video."""
+) -> tuple[pg.PlotItem, ...]:
+    """Build time-linked telemetry plots for reports and video."""
     speed = window.addPlot(row=row, col=col, title="Speed")
     acceleration = window.addPlot(row=row + 1, col=col, title="Body acceleration")
-    error = window.addPlot(row=row + 2, col=col, title="Cross-track error")
-    for plot in (speed, acceleration, error):
+    plots = [speed, acceleration]
+    if rollout.control is not None:
+        force = window.addPlot(row=row + len(plots), col=col, title="Tire force")
+        _plot_tire_forces(force, rollout.control, rollout.time[-1])
+        plots.append(force)
+    error = window.addPlot(row=row + len(plots), col=col, title="Cross-track error")
+    plots.append(error)
+    for plot in plots:
         plot.showGrid(x=True, y=True, alpha=0.18)
         plot.getAxis("left").setWidth(80)
         plot.getAxis("left").enableAutoSIPrefix(False)
-    for plot in (speed, acceleration):
+    for plot in plots[:-1]:
         plot.setXLink(error)
         plot.getAxis("bottom").setStyle(showValues=False)
+    for plot in (speed, acceleration):
         plot.addLegend(offset=(8, 8), labelTextSize="8pt")
 
     speed.setLabel("left", "Speed", units="km/h")
@@ -91,11 +98,34 @@ def add_telemetry_plots(
     error.plot(rollout.time, rollout.cross_track_error, pen=pg.mkPen(_OFFSET, width=2), antialias=True)
     error_range = max(float(np.abs(rollout.cross_track_error).max()), 0.1)
     error.setYRange(-error_range, error_range)
-    for plot in (acceleration, error):
+    for plot in plots[1:]:
         zero = pg.InfiniteLine(angle=0, pos=0, pen=pg.mkPen("#556579"))
         zero.setZValue(-1)
         plot.addItem(zero, ignoreBounds=True)
-    return speed, acceleration, error
+    return tuple(plots)
+
+
+def _plot_tire_forces(plot: pg.PlotItem, control: ControlTrace, end_time: float) -> None:
+    """Show requested and limited forces held from one control tick to the next."""
+    plot.setLabel("left", "Force", units="kN")
+    plot.addLegend(offset=(8, 8), labelTextSize="8pt", colCount=2)
+    times = np.append(control.time, end_time)
+    requested = control.requested_force / 1000
+    applied = control.applied_force / 1000
+    for axis, color, label in ((0, _LONGITUDINAL, "Fx"), (1, _LATERAL, "Fy")):
+        muted = pg.mkColor(color)
+        muted.setAlpha(140)
+        plot.plot(
+            times, applied[:, axis], stepMode="center", pen=pg.mkPen(muted, width=2),
+            antialias=True, name=f"Applied {label}",
+        )
+        plot.plot(
+            times, requested[:, axis], stepMode="center",
+            pen=pg.mkPen(color, width=2, style=QtCore.Qt.PenStyle.DashLine),
+            antialias=True, name=f"Requested {label}",
+        )
+    limit = max(float(np.abs(requested).max()), float(np.abs(applied).max()), 0.1)
+    plot.setYRange(-limit, limit)
 
 
 class PlaybackScene:
@@ -132,7 +162,8 @@ class PlaybackScene:
         self.window.ci.layout.setColumnStretchFactor(0, 3)
         self.window.ci.layout.setColumnStretchFactor(1, 2)
         self._status = self.window.addLabel("Playback", row=0, col=0, colspan=2, size="13pt")
-        views = self.window.addLayout(row=1, col=0, rowspan=3)
+        plots = add_telemetry_plots(self.window, rollout, row=1, col=1)
+        views = self.window.addLayout(row=1, col=0, rowspan=len(plots))
         views.layout.setRowStretchFactor(0, 3)
         views.layout.setRowStretchFactor(2, 1)
         chase = views.addPlot(row=0, col=0, colspan=2, title=f"Overhead · {camera_width:g} m wide")
@@ -161,7 +192,6 @@ class PlaybackScene:
         self._grip_marker = pg.ScatterPlotItem(size=10, brush=pg.mkBrush(DRIVEN), pen=pg.mkPen("w"))
         traction.addItem(self._grip_marker, ignoreBounds=True)
 
-        plots = add_telemetry_plots(self.window, rollout, row=1, col=1)
         self._time_plot = plots[-1]
         self._playheads = tuple(
             pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen("#e0e9f4"))
