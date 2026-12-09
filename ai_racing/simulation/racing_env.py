@@ -12,17 +12,16 @@ from ai_racing.tracks import Track
 from .centerline import CenterlineReference, period_ticks, split_ticks
 from .point_mass import PointMass
 
-_VEHICLE_STATE_KEYS = ("position", "velocity", "yaw", "station", "local_acceleration")
-
-
 class RacingEnv(EnvBase):
     """Simulate independent cars as one device-local batch for TorchRL."""
 
     DEFAULT_COMMAND_SMOOTHING = 0.05
+    RESET_SPEED_REDUCTION = 10.0  # m/s
 
     def __init__(
         self, track: Track, vehicle: PointMass, *, num_envs: int, controller_dt: float,
         start_speed: float, episode_seconds: float, command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
+        reset_samples: Tensor | None = None,
     ) -> None:
         if num_envs < 1:
             raise ValueError("num_envs must be positive.")
@@ -46,7 +45,13 @@ class RacingEnv(EnvBase):
         self._control_ticks, self._physics_ticks = period_ticks(controller_dt, vehicle.dt)
         self._physics_phase = 0
         self._rng: torch.Generator | None = None
-        self._reset_history: TensorDictBase | None = None
+        if reset_samples is not None:
+            if reset_samples.ndim != 2 or reset_samples.shape[1] != 5 or reset_samples.shape[0] == 0:
+                raise ValueError("Reference lap must contain reset samples with x, y, speed, station, and yaw.")
+            reset_samples = reset_samples.to(length)
+            if not torch.isfinite(reset_samples).all() or (reset_samples[:, 2] < 0).any():
+                raise ValueError("Reference lap reset samples must be finite with nonnegative speeds.")
+        self.register_buffer("_reset_samples", reset_samples)
 
         def unbounded(*shape: int, dtype: torch.dtype = length.dtype) -> Unbounded:
             return Unbounded((*batch_size, *shape), device=length.device, dtype=dtype)
@@ -80,28 +85,28 @@ class RacingEnv(EnvBase):
         state.set("observation", features).set("track_offset", offset).set("speed_mps", speed)
         return state, offset
 
-    def set_reset_history(self, next_state: TensorDictBase) -> None:
-        """Keep live vehicle states from the latest rollout for resets."""
-        live = ~next_state["done"].squeeze(-1)
-        history = next_state.select(*_VEHICLE_STATE_KEYS)[live].detach()
-        if history.batch_size[0] == 0:
-            self._reset_history = None
-            return
-        history.set("station", history["station"].remainder(self.lap_length))
-        self._reset_history = history
-
     def _initial(self) -> TensorDictBase:
-        history = self._reset_history
-        if history is None:
+        if self._reset_samples is None:
             stations = torch.rand(
                 self.batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng,
             ) * self.lap_length
             state = self.reference.initial_state(stations)
         else:
             indices = torch.randint(
-                history.batch_size[0], self.batch_size, device=self.device, generator=self._rng,
+                self._reset_samples.shape[0], self.batch_size, device=self.device, generator=self._rng,
             )
-            state = history[indices]
+            samples = self._reset_samples[indices]
+            position = samples[..., :2]
+            speed, station, yaw = samples[..., 2:].unbind(-1)
+            heading = torch.stack((yaw.cos(), yaw.sin()), dim=-1)
+            speed = (speed - self.RESET_SPEED_REDUCTION).clamp_min(0)
+            state = TensorDict({
+                "position": position,
+                "station": station.remainder(self.lap_length),
+                "yaw": yaw,
+                "velocity": speed[..., None] * heading,
+                "local_acceleration": torch.zeros_like(position),
+            }, batch_size=self.batch_size, device=self.device)
         state, _ = self._observe(state)
         stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)

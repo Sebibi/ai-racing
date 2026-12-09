@@ -124,7 +124,6 @@ def train_ppo(
                 metrics["ppo/desired_kl"] = settings.desired_kl
             if not all(math.isfinite(value) for value in metrics.values()):
                 raise RuntimeError(f"PPO produced non-finite metrics at update {update}.")
-            env.set_reset_history(rollout["next"])
             if metrics["episode/count"] == 0:
                 for key in (
                     "episode/return", "episode/length_seconds", "episode/progress_m", "episode/off_track_rate",

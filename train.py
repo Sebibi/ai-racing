@@ -18,6 +18,7 @@ from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
 from ai_racing.experiments.ppo import PPOTraining, train_ppo
 from ai_racing.logging import configure_logging
+from ai_racing.planning.artifacts import plan_csv_path, read_plan_reset_samples, read_plan_summary
 from ai_racing.simulation import CenterlineSimulation, PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 from ai_racing.simulation.racing_env import RacingEnv
@@ -49,6 +50,7 @@ def main() -> int:
     parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
     parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
     parser.add_argument("--start-speed", type=float, help="Speed for random centerline starts in m/s.")
+    parser.add_argument("--racing-line", type=Path, help="Saved plan directory or racing_line.csv for episode starts.")
     parser.add_argument("--episode-seconds", type=float, help="Time limit per episode in seconds.")
     parser.add_argument(
         "--command-smoothing", type=float,
@@ -97,6 +99,15 @@ def main() -> int:
                         "rollout_steps", defaults["rollout_steps"],
                     )
                 saved_settings = {**saved_settings, "num_mini_batches": (frames + size - 1) // size}
+        if args.racing_line is None and saved_settings.get("racing_line") is not None:
+            args.racing_line = Path(saved_settings["racing_line"])
+        reset_samples = None
+        if args.racing_line is not None:
+            args.racing_line = plan_csv_path(args.racing_line.expanduser()).resolve()
+            plan_summary = read_plan_summary(args.racing_line)
+            if args.track is None and saved_settings.get("track") is None and plan_summary is not None:
+                args.track = plan_summary["track"]
+            reset_samples = torch.from_numpy(read_plan_reset_samples(args.racing_line))
         for name, default in defaults.items():
             if getattr(args, name) is None:
                 setattr(args, name, saved_settings.get(name, default) if name != "updates" else default)
@@ -119,7 +130,7 @@ def main() -> int:
         env = RacingEnv(
             track, vehicle, num_envs=args.num_envs, controller_dt=args.controller_dt,
             start_speed=args.start_speed, episode_seconds=args.episode_seconds,
-            command_smoothing=args.command_smoothing,
+            command_smoothing=args.command_smoothing, reset_samples=reset_samples,
         )
         env.set_seed(args.seed)
         track_path = Path(args.track)
@@ -129,6 +140,7 @@ def main() -> int:
                 if name not in {"config", "output_dir", "_config_contents"}
             },
             "track": str(track_path.resolve()) if track_path.is_file() else args.track,
+            "racing_line": str(args.racing_line) if args.racing_line is not None else None,
             "resume": saved is not None,
             "checkpoint": str(resume_path.expanduser().resolve()) if resume_path is not None else None,
             "frames_per_batch": frames_per_batch,

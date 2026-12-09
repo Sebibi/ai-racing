@@ -21,6 +21,7 @@ train:
   physics_dt: 0.1
   controller_dt: 0.1
   start_speed: 18.0
+  racing_line: null  # Set to a saved plan, such as runs/planning/spielberg_latest.
 
   command_smoothing: 0.05
 
