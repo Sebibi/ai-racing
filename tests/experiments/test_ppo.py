@@ -31,6 +31,19 @@ def test_adaptive_learning_rate(rate: float, kl: float, expected: float) -> None
     assert _adapt_learning_rate(rate, kl, 0.01) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(("rate", "kl", "expected"), [
+    (0.001, 0.003, 0.002),
+    (0.001, 0.03, 0.0005),
+    (0.002, 0.003, 0.003),
+    (0.0006, 0.03, 0.0004),
+    (0.004, 0.01, 0.003),
+])
+def test_adaptive_learning_rate_with_custom_settings(rate: float, kl: float, expected: float) -> None:
+    assert _adapt_learning_rate(
+        rate, kl, 0.01, lr_update_ratio=2.0, min_lr=0.0004, max_lr=0.003,
+    ) == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("has_track_station", [True, False])
 def test_ppo_playback_uses_the_optimized_line_for_plots(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_track_station: bool,
@@ -126,6 +139,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     config.write_text(
         "shared:\n  mass: 900\n  min_fx: -18000\ntrain:\n  racing_line: plan\n  reset_speed_reduction: 10\n"
         "  hidden_size: 8\n  command_smoothing: 0.2\n"
+        "  lr_update_ratio: 2.5\n  min_lr: 0.0002\n  max_lr: 0.0009\n"
         "  entropy_coef: 0.03\n  clip_param: 0.15\n  max_grad_norm: 0.75\n",
         encoding="utf-8",
     )
@@ -153,7 +167,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         "train.py", "--config", str(config), "--vehicle", "realistic_point_mass", "--mass", "750",
         "--physics-dt", ".02", "--controller-dt", ".03", "--num-envs", "2", "--rollout-steps", "4",
         "--updates", "1", "--ppo-epochs", "1", "--num-mini-batches", "2", "--device", "auto",
-        "--wandb-mode", "disabled", "--output-dir", str(tmp_path / "train"),
+        "--max-lr", "0.0004", "--wandb-mode", "disabled", "--output-dir", str(tmp_path / "train"),
     ])
     assert train.main() == 0
     metrics, = logged_metrics
@@ -174,7 +188,10 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["racing_line"] == str(plan_csv)
     assert train_settings["reset_speed_reduction"] == 10
     assert train_settings["longitudinal_gain"] == 1.15
-    ppo_settings = {"entropy_coef": 0.03, "clip_param": 0.15, "max_grad_norm": 0.75}
+    ppo_settings = {
+        "entropy_coef": 0.03, "clip_param": 0.15, "max_grad_norm": 0.75,
+        "lr_update_ratio": 2.5, "min_lr": 0.0002, "max_lr": 0.0004,
+    }
     assert {key: train_settings[key] for key in ppo_settings} == ppo_settings
 
     controller = PPOController(track, 12000, 24000)
@@ -182,6 +199,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert saved["version"] == 4
     assert metrics["ppo/desired_kl"] == 0.01
     assert metrics["ppo/kl"] > 0
+    assert ppo_settings["min_lr"] <= metrics["ppo/learning_rate"] <= ppo_settings["max_lr"]
     assert metrics["ppo/learning_rate"] == saved["training"]["optimizer"]["param_groups"][0]["lr"]
     assert saved["configuration"]["num_mini_batches"] == 2
     assert saved["configuration"]["min_fx"] == -18000
@@ -238,12 +256,16 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     controller.configuration["clip_epsilon"] = controller.configuration.pop("clip_param")
     controller.configuration.pop("max_grad_norm")
     controller.configuration["minibatch_size"] = 4
+    legacy_lr_defaults = {"lr_update_ratio": 1.5, "min_lr": 1e-5, "max_lr": 1e-2}
+    for name in legacy_lr_defaults:
+        controller.configuration.pop(name)
     controller.save(legacy)
     controller.load(legacy)
     assert controller.longitudinal_gain == 1.0
     for name, options, mass, overrides in (
         ("resumed", ["--resume", "--clip-epsilon", "0.25"], 750, {"clip_param": 0.25}),
-        ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800, {"max_grad_norm": 0.5}),
+        ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800,
+         {"max_grad_norm": 0.5, **legacy_lr_defaults}),
     ):
         monkeypatch.setattr(sys, "argv", [
             "train.py", *options, "--updates", "1", "--learning-rate", "0.0001", "--desired-kl", "0",

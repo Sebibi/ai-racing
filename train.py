@@ -89,6 +89,11 @@ def _train_ppo() -> int:
     parser.add_argument("--ppo-epochs", type=int, help="Passes over each rollout.")
     parser.add_argument("--learning-rate", type=float, help="Initial PPO learning rate.")
     parser.add_argument("--desired-kl", type=float, help="Target PPO KL divergence. Use 0 for a fixed learning rate.")
+    parser.add_argument(
+        "--lr-update-ratio", type=float, help="Factor by which PPO multiplies or divides the adaptive learning rate.",
+    )
+    parser.add_argument("--min-lr", type=float, help="Minimum adaptive PPO learning rate.")
+    parser.add_argument("--max-lr", type=float, help="Maximum adaptive PPO learning rate.")
     parser.add_argument("--gamma", type=float, help="Reward discount per control step.")
     parser.add_argument("--gae-lambda", type=float)
     parser.add_argument("--clip-param", "--clip-epsilon", type=float, help="Clip range around 1 for PPO probability ratios.")

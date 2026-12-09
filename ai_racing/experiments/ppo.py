@@ -31,6 +31,9 @@ class PPOTraining:
     clip_param: float = 0.2
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
+    lr_update_ratio: float = 1.5
+    min_lr: float = 1e-5
+    max_lr: float = 1e-2
 
     def frames_per_batch(self, num_envs: int) -> int:
         for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs"):
@@ -45,6 +48,14 @@ class PPOTraining:
             raise ValueError("learning_rate must be finite and positive.")
         if not math.isfinite(self.desired_kl) or self.desired_kl < 0:
             raise ValueError("desired_kl must be finite and nonnegative.")
+        if not math.isfinite(self.lr_update_ratio) or self.lr_update_ratio < 1:
+            raise ValueError("lr_update_ratio must be finite and at least 1.")
+        for name in ("min_lr", "max_lr"):
+            bound = getattr(self, name)
+            if not math.isfinite(bound) or bound <= 0:
+                raise ValueError(f"{name} must be finite and positive.")
+        if self.min_lr > self.max_lr:
+            raise ValueError("min_lr must be less than or equal to max_lr.")
         if not math.isfinite(self.entropy_coef) or self.entropy_coef < 0:
             raise ValueError("entropy_coef must be finite and nonnegative.")
         if not math.isfinite(self.max_grad_norm) or self.max_grad_norm <= 0:
@@ -102,7 +113,10 @@ def train_ppo(
                         with torch.no_grad():
                             kl = _policy_kl(actor, minibatch)
                             group = optimizer.param_groups[0]
-                            group["lr"] = _adapt_learning_rate(group["lr"], kl.item(), settings.desired_kl)
+                            group["lr"] = _adapt_learning_rate(
+                                group["lr"], kl.item(), settings.desired_kl,
+                                lr_update_ratio=settings.lr_update_ratio, min_lr=settings.min_lr, max_lr=settings.max_lr,
+                            )
                         loss.set("kl", kl)
                     total = loss["loss_objective"] + loss["loss_critic"]
                     if settings.entropy_coef > 0:
@@ -138,11 +152,12 @@ def train_ppo(
             metrics["train/frames_per_second"] = batch.numel() / (now - start)
             start = now
             log_metrics(metrics, frames)
-            logger.info(
-                "Update %d/%d | %d frames | reward %.3f | speed %.1f m/s | %d laps | %.0f frames/s",
-                update, settings.updates, frames, metrics["rollout/reward"], metrics["rollout/speed_mps"],
-                metrics["episode/laps_completed"], metrics["train/frames_per_second"],
-            )
+            if update % 100 == 0 or update == settings.updates:
+                logger.info(
+                    "Update %d/%d | %d frames | reward %.3f | speed %.1f m/s | %d laps | %.0f frames/s",
+                    update, settings.updates, frames, metrics["rollout/reward"], metrics["rollout/speed_mps"],
+                    metrics["episode/laps_completed"], metrics["train/frames_per_second"],
+                )
     finally:
         collector.shutdown()
     return {
@@ -158,13 +173,18 @@ def _policy_kl(actor: ProbabilisticActor, minibatch: TensorDictBase) -> torch.Te
     return kl_divergence(previous, current).mean()
 
 
-def _adapt_learning_rate(rate: float, kl: float, target: float) -> float:
+def _adapt_learning_rate(
+    rate: float, kl: float, target: float, *,
+    lr_update_ratio: float = PPOTraining.lr_update_ratio,
+    min_lr: float = PPOTraining.min_lr,
+    max_lr: float = PPOTraining.max_lr,
+) -> float:
     """Apply the RSL-RL adaptive rule before each minibatch update."""
     if kl > 2 * target:
-        return max(1e-5, rate / 1.5)
-    if 0 < kl < target / 2:
-        return min(1e-2, rate * 1.5)
-    return rate
+        rate /= lr_update_ratio
+    elif 0 < kl < target / 2:
+        rate *= lr_update_ratio
+    return min(max(rate, min_lr), max_lr)
 
 
 def _rollout_metrics(next_state: TensorDictBase, controller_dt: float) -> dict[str, torch.Tensor]:
