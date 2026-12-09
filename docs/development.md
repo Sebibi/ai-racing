@@ -1,8 +1,9 @@
 # Development checks
 
-Run these commands from the repository root. `uv sync --locked` sets up the
-environment. The lockfile selects CPU PyTorch, and the CUDA case in the
-test suite runs when a CUDA-enabled build is available.
+Run these commands from the repository root. `uv sync --locked` installs CPU
+PyTorch. Run `uv sync --locked --extra cuda` for the CUDA build, then use
+`uv run --locked --extra cuda python -m pytest` to exercise the CUDA test case
+on a machine with a compatible GPU and driver.
 
 ## Start with scoped tests
 

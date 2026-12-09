@@ -16,28 +16,30 @@ dependencies = [
     "pyyaml>=6.0.4",
     "scipy>=1.18.1",
     "tensordict>=0.15.6",
+    "torch>=2.15.0",
     "torchrl>=0.15.0",
     "tqdm>=4.66.5",
     "wandb>=0.31.3",
 ]
 
-[dependency-groups]
+[project.optional-dependencies]
 cpu = ["torch>=2.15.0"]
 cuda = ["torch>=2.15.0"]
 
 [tool.uv]
-default-groups = ["cpu"]
-conflicts = [[{ group = "cpu" }, { group = "cuda" }]]
+# Keep the two PyTorch builds in separate lockfile resolutions.
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
 
 [tool.uv.sources]
 torch = [
-    { index = "pytorch-cpu", group = "cpu" },
-    { index = "pytorch-cu132", group = "cuda" },
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu132", extra = "cuda" },
 ]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
+# uv uses this index for torch when no extra is selected.
 
 [[tool.uv.index]]
 name = "pytorch-cu132"

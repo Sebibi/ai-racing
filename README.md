@@ -12,9 +12,17 @@ uv run --locked python main.py
 uv run --locked python -m pytest
 ```
 
-The entry point logs the PyTorch and TorchRL versions and CUDA availability. The
-current lockfile selects CPU PyTorch. GPU training will require selecting a CUDA
-build compatible with the training machine.
+`uv sync --locked` installs CPU PyTorch. On Linux (x86-64 or ARM64) or
+Windows (x86-64) with a compatible NVIDIA GPU and driver, select the CUDA 13.2
+build with `--extra cuda`. Use the same extra with `uv run` to keep that build
+selected. The main entry point logs the PyTorch and TorchRL versions and CUDA
+availability.
+
+```sh
+uv sync --locked --extra cuda
+uv run --locked --extra cuda python main.py
+uv run --locked --extra cuda python train.py --config config.yaml --device cuda
+```
 
 See the [agent guide](AGENTS.md) for repository conventions and the
 [development runbook](docs/development.md) for scoped tests and smoke checks.
