@@ -23,23 +23,49 @@ def test_batched_env_preserves_transitions_when_resetting_finished_cars(device: 
     yaw = state["yaw"][0]
     state["position"][0] += 12 * torch.stack((-yaw.sin(), yaw.cos()))
     state["episode_steps"][1] = env.max_steps - 1
-    state["episode_start"][2] -= env.lap_length
+    state["episode_start"][1:3] -= env.lap_length
     state.set("action", torch.zeros((4, 2), device=device))
 
     transition, next_state = env.step_and_maybe_reset(state)
     terminal = transition["next"]
     assert terminal["off_track"].tolist() == [True, False, False, False]
     assert terminal["truncated"].flatten().tolist() == [False, True, False, False]
-    assert terminal["lap_completed"].tolist() == [False, False, True, False]
-    assert terminal["terminated"].flatten().tolist() == [True, False, True, False]
+    assert terminal["lap_completed"].tolist() == [False, True, True, False]
+    assert terminal["terminated"].flatten().tolist() == [True, False, False, False]
     terms = terminal["reward_terms"]
     assert terms["off_track"].tolist() == [-20.0, 0.0, 0.0, 0.0]
-    assert terms["lap_completion"].tolist() == [0.0, 0.0, 10.0, 0.0]
+    assert terms["lap_completion"].tolist() == [0.0, 0.0, 0.0, 0.0]
     torch.testing.assert_close(sum(terms.values()), terminal["reward"].squeeze(-1))
-    assert next_state["episode_steps"].tolist() == [0, 0, 0, 1]
+    assert next_state["episode_steps"].tolist() == [0, 0, 1, 1]
+    assert next_state["lap_count"].tolist() == [0, 0, 1, 0]
     assert not next_state["done"].any()
-    torch.testing.assert_close(next_state["station"][3], terminal["station"][3])
-    torch.testing.assert_close(next_state["track_offset"][:3], torch.zeros(3, device=device))
+    torch.testing.assert_close(next_state["station"][2:], terminal["station"][2:])
+    torch.testing.assert_close(next_state["track_offset"][:2], torch.zeros(2, device=device))
+
+
+def test_laps_keep_driving_and_track_time_per_lap(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = RacingEnv(circle(), PointMass(), num_envs=1, controller_dt=0.1, start_speed=18, episode_seconds=0.6)
+    # Recross the first lap boundary after briefly moving backwards.
+    increments = iter((0.5, 0.6, -0.2, 0.2, 0.95, 0.0))
+
+    def advance(vehicle, state, force, *, dt):
+        return env.reference.initial_state(state["station"] + next(increments) * env.lap_length)
+
+    monkeypatch.setattr(env.reference, "advance", advance)
+    state = env.reset()
+    completed_lap_steps = []
+    for step in range(1, 7):
+        transition, state = env.step_and_maybe_reset(state.set("action", torch.zeros_like(state["previous_action"])))
+        result = transition["next"]
+        assert result["done"].item() == (step == 6)
+        assert result["truncated"].item() == (step == 6)
+        assert not result["terminated"].item()
+        assert state["episode_steps"].item() == (step if step < 6 else 0)
+        if result["lap_completed"].item():
+            completed_lap_steps.append((step, result["lap_steps"].item()))
+
+    assert completed_lap_steps == [(2, 2), (5, 3)]
+    assert state["lap_count"].item() == state["lap_steps"].item() == 0
 
 
 def test_resets_sample_reference_lap_with_reduced_speed() -> None:

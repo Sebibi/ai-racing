@@ -53,7 +53,7 @@ def test_deterministic_evaluation_counts_clean_laps_and_times_finishers() -> Non
     radius, speed, dt = 10.0, 8.0, 0.1
     track = circle(radius=radius, track_width=4).to(dtype=torch.float32)
     vehicle = PointMass(dt=dt)
-    env = RacingEnv(track, vehicle, num_envs=3, controller_dt=dt, start_speed=speed, episode_seconds=10)
+    env = RacingEnv(track, vehicle, num_envs=3, controller_dt=dt, start_speed=speed, episode_seconds=20)
     # Rotate the velocity by one chord per step to follow the circle at constant speed.
     angle = 2 * math.atan(speed * dt / (2 * radius))
     force = vehicle.mass * speed / dt

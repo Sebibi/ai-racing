@@ -267,7 +267,7 @@ def _evaluate_policy(actor: ProbabilisticActor, env: RacingEnv) -> dict[str, flo
         action = actor.get_dist(state.select("observation")).deterministic_sample
         state = env.step(state.set("action", action))["next"]
         lap_steps = torch.where(~finished & state["lap_completed"], step, lap_steps)
-        finished = finished | state["done"].squeeze(-1)
+        finished = finished | state["lap_completed"] | state["done"].squeeze(-1)
         if step % 16 == 0 and finished.all():
             break
 
@@ -306,6 +306,7 @@ def _rollout_metrics(next_state: TensorDictBase, controller_dt: float) -> dict[s
     episodes = done.sum().to(reward.dtype)
     laps = completed.sum().to(reward.dtype)
     seconds = next_state["episode_steps"] * controller_dt
+    lap_seconds = next_state["lap_steps"] * controller_dt
     progress = next_state["station"] - next_state["episode_start"]
     longitudinal, lateral = next_state["previous_action"].unbind(dim=-1)
     return {
@@ -323,5 +324,5 @@ def _rollout_metrics(next_state: TensorDictBase, controller_dt: float) -> dict[s
         "episode/return": (next_state["episode_return"] * done).sum() / episodes.clamp_min(1),
         "episode/length_seconds": (seconds * done).sum() / episodes.clamp_min(1),
         "episode/progress_m": (progress * done).sum() / episodes.clamp_min(1),
-        "episode/lap_time_seconds": (seconds * completed).sum() / laps.clamp_min(1),
+        "episode/lap_time_seconds": (lap_seconds * completed).sum() / laps.clamp_min(1),
     }

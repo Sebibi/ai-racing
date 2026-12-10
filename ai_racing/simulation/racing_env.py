@@ -90,6 +90,7 @@ class RacingEnv(EnvBase):
             ),
             episode_start=unbounded(), episode_steps=unbounded(dtype=torch.int64),
             episode_return=unbounded(),
+            lap_count=unbounded(dtype=torch.int64), lap_steps=unbounded(dtype=torch.int64),
             lap_completed=Categorical(2, batch_size, dtype=torch.bool, device=length.device),
             off_track=Categorical(2, batch_size, dtype=torch.bool, device=length.device),
             shape=batch_size, device=length.device,
@@ -133,6 +134,8 @@ class RacingEnv(EnvBase):
             "episode_start": stations.clone(),
             "episode_steps": torch.zeros_like(stations, dtype=torch.int64),
             "episode_return": torch.zeros_like(stations),
+            "lap_count": torch.zeros_like(stations, dtype=torch.int64),
+            "lap_steps": torch.zeros_like(stations, dtype=torch.int64),
             "lap_completed": flags,
             "off_track": flags,
             "done": flags[..., None],
@@ -166,8 +169,10 @@ class RacingEnv(EnvBase):
         start = tensordict["episode_start"]
         steps = tensordict["episode_steps"] + 1
         off_track = offset.abs() > 1
-        completed = (state["station"] - start >= self.lap_length) & ~off_track
-        terminated = off_track | completed
+        lap_count = tensordict["lap_count"]
+        completed = (state["station"] - start >= (lap_count + 1) * self.lap_length) & ~off_track
+        lap_steps = torch.where(tensordict["lap_completed"], 1, tensordict["lap_steps"] + 1)
+        terminated = off_track
         truncated = (steps >= self.max_steps) & ~terminated
         progress_reward = progress / (50.0 * self.controller_dt)
         offset_penalty = 0.0 * -0.2 * offset.square()
@@ -188,6 +193,8 @@ class RacingEnv(EnvBase):
             "episode_start": start,
             "episode_steps": steps,
             "episode_return": tensordict["episode_return"] + reward,
+            "lap_count": lap_count + completed,
+            "lap_steps": lap_steps,
             "lap_completed": completed,
             "off_track": off_track,
             "done": (terminated | truncated)[..., None],
