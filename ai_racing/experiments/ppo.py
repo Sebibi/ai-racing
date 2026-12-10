@@ -44,14 +44,16 @@ class PPOTraining:
     value_loss_coef: float = 1.0
     clip_value: float = 1.0
     eval_interval: int = 100
-    eval_episodes: int = 16
+    eval_init_speed: float = 18.0
 
     def frames_per_batch(self, num_envs: int) -> int:
-        for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs", "eval_episodes"):
+        for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be positive.")
         if self.eval_interval < 0:
             raise ValueError("eval_interval must be nonnegative.")
+        if not math.isfinite(self.eval_init_speed) or self.eval_init_speed < 0:
+            raise ValueError("eval_init_speed must be finite and nonnegative.")
         frames = num_envs * self.rollout_steps
         if frames < 2:
             raise ValueError("A rollout must contain at least two frames.")

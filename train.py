@@ -140,7 +140,8 @@ def _train_ppo() -> int:
     parser.add_argument("--entropy-coef", type=float, help="Policy entropy bonus weight. Use 0 to disable the bonus.")
     parser.add_argument("--max-grad-norm", type=float, help="Maximum gradient norm for each of the actor and critic.")
     parser.add_argument("--eval-interval", type=int, help="PPO updates between deterministic evaluations. Use 0 to disable.")
-    parser.add_argument("--eval-episodes", type=int, help="Number of fixed starting states used in each evaluation.")
+    parser.add_argument("--eval-init-speed", type=float, help="Initial speed for the evaluation lap in m/s (default: 18).")
+    parser.add_argument("--eval-episodes", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--wandb-project", default="ai-racing", help="Weights & Biases project name.")
     parser.add_argument("--wandb-entity", help="Weights & Biases team or user name.")
     parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"],
@@ -149,6 +150,8 @@ def _train_ppo() -> int:
         "--output-dir", type=Path, help="New run directory. Defaults to a run under runs/training/ppo.",
     )
     args = parse_config_args(parser, "train")
+    # Accept the former evaluation count in existing command lines and YAML files.
+    vars(args).pop("eval_episodes", None)
 
     configure_logging()
     try:
@@ -233,18 +236,28 @@ def _train_ppo() -> int:
         )
         args.min_fx = vehicle.min_fx
         env_options = dict(
-            controller_dt=args.controller_dt,
-            start_speed=args.start_speed, episode_seconds=args.episode_seconds,
-            command_smoothing=args.command_smoothing, reset_samples=reset_samples,
-            reset_racing_line=reset_racing_line, progress_racing_line=progress_racing_line,
-            reset_speed_reduction=args.reset_speed_reduction, longitudinal_gain=args.longitudinal_gain,
+            controller_dt=args.controller_dt, start_speed=args.start_speed,
+            command_smoothing=args.command_smoothing, progress_racing_line=progress_racing_line,
+            longitudinal_gain=args.longitudinal_gain,
         )
-        env = RacingEnv(track, vehicle, num_envs=args.num_envs, reset_from_buffer=args.reset_from_buffer, **env_options)
+        env = RacingEnv(
+            track, vehicle, num_envs=args.num_envs, episode_seconds=args.episode_seconds,
+            reset_samples=reset_samples, reset_racing_line=reset_racing_line,
+            reset_speed_reduction=args.reset_speed_reduction, reset_from_buffer=args.reset_from_buffer, **env_options,
+        )
         env.set_seed(args.seed)
-        evaluation_env = (
-            RacingEnv(track, vehicle, num_envs=settings.eval_episodes, **env_options)
-            if settings.eval_interval else None
-        )
+        evaluation_env = None
+        if settings.eval_interval:
+            station = track.lap_length.new_zeros(1)
+            start = env.reference.sample(station)
+            speed = torch.full_like(station, settings.eval_init_speed)
+            eval_samples = torch.column_stack((start["position"], speed, station, start["yaw"]))
+            eval_seconds = args.episode_seconds
+            if isinstance(eval_seconds, (list, tuple)):
+                eval_seconds = max(eval_seconds)
+            evaluation_env = RacingEnv(
+                track, vehicle, num_envs=1, episode_seconds=eval_seconds, reset_samples=eval_samples, **env_options,
+            )
         track_path = Path(args.track)
         configuration = {
             **{

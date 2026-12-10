@@ -55,8 +55,8 @@ train:
   gamma: 0.99
   gae_lambda: 0.95
 
-  eval_interval: 100  # Run deterministic lap checks every 100 updates and at the end. Use 0 to disable.
-  eval_episodes: 16
+  eval_interval: 100  # Run one deterministic lap every 100 updates and at the end. Use 0 to disable.
+  eval_init_speed: 18.0  # Initial speed at the centerline start/finish line in m/s.
 
   wandb_project: ai-racing
   wandb_mode: online

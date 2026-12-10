@@ -250,7 +250,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         "  lr_update_ratio: 2.5\n  min_lr: 0.0002\n  max_lr: 0.0009\n"
         "  entropy_coef: 0.03\n  clip_param: 0.15\n  max_grad_norm: 0.75\n"
         "  use_clipped_value_loss: false\n  value_loss_coef: 0.6\n"
-        "  eval_interval: 2\n  eval_episodes: 2\n  episode_seconds: [0.9, 1.1]\n",
+        "  eval_interval: 2\n  eval_episodes: 2\n  eval_init_speed: 12.5\n  episode_seconds: [0.9, 1.1]\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
@@ -274,9 +274,17 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         assert env.reset_from_buffer == controller.configuration["reset_from_buffer"]
         if evaluation_env is not None:
             assert evaluation_env is not env
-            assert evaluation_env.batch_size.numel() == settings.eval_episodes
+            assert evaluation_env.batch_size.numel() == 1
             assert evaluation_env.racing_line is env.racing_line
             assert not evaluation_env.reset_from_buffer
+            evaluation = evaluation_env.reset()
+            origin = evaluation["station"].new_zeros(1)
+            torch.testing.assert_close(evaluation["station"], origin)
+            torch.testing.assert_close(evaluation["episode_start"], origin)
+            torch.testing.assert_close(evaluation["position"], track.sample_center(origin))
+            torch.testing.assert_close(evaluation["yaw"], env.reference.sample(origin)["yaw"])
+            torch.testing.assert_close(evaluation["speed_mps"], origin.new_full((1,), 23.5))
+            assert evaluation["episode_step_limit"].item() == math.ceil(1.1 / evaluation_env.controller_dt)
         minibatches = []
         normal_grid = torch.linspace(-8, 8, 1601, dtype=torch.float64)
         normal_weights = (-0.5 * normal_grid.square()).softmax(dim=0)
@@ -341,7 +349,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         "train.py", "--config", str(config), "--vehicle", "realistic_point_mass", "--mass", "750",
         "--physics-dt", ".02", "--controller-dt", ".03", "--num-envs", "2", "--rollout-steps", "4",
         "--updates", "1", "--ppo-epochs", "1", "--num-mini-batches", "2", "--device", "auto",
-        "--max-lr", "0.0004", "--clip-value", "1.2", "--use-clipped-value-loss",
+        "--max-lr", "0.0004", "--clip-value", "1.2", "--use-clipped-value-loss", "--eval-init-speed", "23.5",
         "--wandb-mode", "disabled", "--output-dir", str(tmp_path / "train"),
     ])
     assert train.main() == 0
@@ -370,10 +378,11 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["reset_speed_reduction"] == 10
     assert train_settings["reset_from_buffer"] is True
     assert train_settings["longitudinal_gain"] == 1.15
+    assert "eval_episodes" not in train_settings
     ppo_settings = {
         "entropy_coef": 0.03, "clip_epsilon": 0.15, "clip_value": 1.2, "max_grad_norm": 0.75,
         "lr_update_ratio": 2.5, "min_lr": 0.0002, "max_lr": 0.0004,
-        "use_clipped_value_loss": True, "value_loss_coef": 0.6, "eval_interval": 2, "eval_episodes": 2,
+        "use_clipped_value_loss": True, "value_loss_coef": 0.6, "eval_interval": 2, "eval_init_speed": 23.5,
     }
     assert {key: train_settings[key] for key in ppo_settings} == ppo_settings
 
@@ -443,10 +452,11 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     controller.configuration.pop("clip_value")
     controller.configuration["minibatch_size"] = 4
     controller.configuration["episode_seconds"] = 1.0
+    controller.configuration["eval_episodes"] = 16
     legacy_defaults = {
         "lr_update_ratio": 1.5, "min_lr": 1e-5, "max_lr": 1e-2,
         "max_grad_norm": 1.0, "use_clipped_value_loss": True, "value_loss_coef": 1.0,
-        "eval_interval": 100, "eval_episodes": 16,
+        "eval_interval": 100, "eval_init_speed": 18.0,
     }
     for name in legacy_defaults:
         controller.configuration.pop(name)

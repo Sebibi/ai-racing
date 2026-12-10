@@ -407,9 +407,17 @@ training starts from the latest PPO rollout. A state qualifies when the car is
 on track both before and after the recorded action. At least 10% of the reset pool
 comes from configured centerline or racing-line starts to maintain track coverage.
 Training uses only configured starts if a rollout has no eligible states, including
-before the first rollout is collected. Deterministic evaluation uses configured
-starts. Each reset starts fresh episode and lap counters, and each training run
-builds its own buffer, including when resuming a checkpoint.
+before the first rollout is collected. Each reset starts fresh episode and lap
+counters, and each training run builds its own buffer, including when resuming
+a checkpoint.
+
+Each evaluation times one car's first lap from the start/finish line on the
+centerline. The policy uses deterministic actions, and the car starts facing
+along the centerline at `--eval-init-speed` (`train.eval_init_speed`, 18 m/s by
+default). Evaluation uses a fixed timeout equal to `--episode-seconds`, or the
+upper bound when a range is configured. `--eval-interval` sets how many PPO
+updates to wait between evaluations. Evaluation also runs after the final update
+when enabled.
 
 PPO multiplies its forward command by `--longitudinal-gain` and clips it to
 `[-1, 1]`. Fresh training defaults to a gain of 1.15. Playback and resumed
