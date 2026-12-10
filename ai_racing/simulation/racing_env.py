@@ -44,6 +44,7 @@ class RacingEnv(EnvBase):
         start_speed: float, episode_seconds: float | Sequence[float], command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
         reset_samples: Tensor | None = None, reset_speed_reduction: float = RESET_SPEED_REDUCTION,
         longitudinal_gain: float = DEFAULT_LONGITUDINAL_GAIN, racing_line: RacingLine | None = None,
+        reset_racing_line: RacingLine | None = None, progress_racing_line: RacingLine | None = None,
         reset_from_buffer: bool = False,
     ) -> None:
         if num_envs < 1:
@@ -72,7 +73,9 @@ class RacingEnv(EnvBase):
         super().__init__(device=length.device, batch_size=batch_size)
         self.vehicle = vehicle
         self.reference = CenterlineReference(track, start_speed)
-        self.racing_line = racing_line.to(length) if racing_line is not None else None
+        reset_racing_line = reset_racing_line if reset_racing_line is not None else racing_line
+        progress_racing_line = progress_racing_line if progress_racing_line is not None else racing_line
+        self.racing_line = progress_racing_line.to(length) if progress_racing_line is not None else None
         self.features = RacingFeatures(track)
         self.controller_dt = controller_dt
         self.command_smoothing = command_smoothing
@@ -91,14 +94,17 @@ class RacingEnv(EnvBase):
         self._rng: torch.Generator | None = None
         reset_states = None
         racing_stations = None
-        if self.racing_line is not None and reset_samples is None:
-            racing_stations = self.racing_line.knot_stations[:-1]
-            reference_speed = None if self.racing_line.has_speed_profile else start_speed
-            line_reference = CenterlineReference(track, reference_speed, racing_line=self.racing_line)
-            samples = line_reference.sample(racing_stations)
+        if reset_racing_line is not None and reset_samples is None:
+            reset_racing_line = reset_racing_line.to(length)
+            reset_stations = reset_racing_line.knot_stations[:-1]
+            reference_speed = None if reset_racing_line.has_speed_profile else start_speed
+            line_reference = CenterlineReference(track, reference_speed, racing_line=reset_racing_line)
+            samples = line_reference.sample(reset_stations)
             position = samples["position"]
             station = self.reference.project(position, _reset_station_hint(track, position))
             reset_samples = torch.column_stack((position, samples["speed"], station, samples["yaw"]))
+            if reset_racing_line is self.racing_line:
+                racing_stations = reset_stations
         if reset_samples is not None:
             if reset_samples.ndim != 2 or reset_samples.shape[1] != 5 or reset_samples.shape[0] == 0:
                 raise ValueError("Reference lap must contain reset samples with x, y, speed, station, and yaw.")
@@ -115,13 +121,20 @@ class RacingEnv(EnvBase):
                     racing_stations = knots.remainder(self.racing_line.lap_length)
                 else:
                     hint = _reset_station_hint(self.racing_line, position)
-                    racing_stations = self.racing_line.project(position, hint)
+                    racing_stations = self.racing_line.project(position, hint).remainder(self.racing_line.lap_length)
             zeros = torch.zeros_like(position)
             reset_fields = (position, velocity, station.remainder(length), yaw, zeros, zeros)
             if racing_stations is not None:
                 reset_fields = (*reset_fields, racing_stations)
             reset_states = torch.column_stack(reset_fields)
         self.register_buffer("_reset_states", reset_states)
+        centerline_progress_hints = None
+        if reset_states is None and self.racing_line is not None:
+            # Seed projections from the centerline without a spatial search on every random reset.
+            count = math.ceil(length.item() / 2)
+            grid = torch.arange(count, device=length.device, dtype=length.dtype) * (length / count)
+            centerline_progress_hints = _reset_station_hint(self.racing_line, track.sample_center(grid))
+        self.register_buffer("_centerline_progress_hints", centerline_progress_hints, persistent=False)
         self.register_buffer("_rollout_reset_states", None, persistent=False)
 
         def unbounded(*shape: int, dtype: torch.dtype = length.dtype) -> Unbounded:
@@ -214,8 +227,14 @@ class RacingEnv(EnvBase):
     def _sample_configured_start(self, batch_size: torch.Size) -> TensorDictBase:
         if self._reset_states is not None:
             return self._sample_reset_states(self._reset_states, batch_size)
-        stations = torch.rand(batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng)
-        state = self.reference.initial_state(stations * self.lap_length)
+        fraction = torch.rand(batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng)
+        state = self.reference.initial_state(fraction * self.lap_length)
+        if self._centerline_progress_hints is not None:
+            count = len(self._centerline_progress_hints)
+            indices = (fraction * count).round().long().remainder(count)
+            hint = self._centerline_progress_hints[indices]
+            station = self.racing_line.project(state["position"], hint)
+            state.set("racing_station", station.remainder(self.racing_line.lap_length))
         return state.set("previous_action", torch.zeros_like(state["position"]))
 
     def _initial(self) -> TensorDictBase:

@@ -10,7 +10,7 @@ _WIDTH_COLUMNS = ("center_x", "center_y", "left_width", "right_width")
 _TUM_WIDTH_COLUMNS = ("x_m", "y_m", "w_tr_left_m", "w_tr_right_m")
 
 
-def load_racing_line(path: str | Path) -> RacingLine:
+def load_racing_line(path: str | Path, *, include_speed: bool = True) -> RacingLine:
     """Load x_m,y_m and optional speed_mps samples, starting at the lap origin."""
     with Path(path).open(encoding="utf-8-sig", newline="") as file:
         header = file.readline().strip().removeprefix("#")
@@ -18,7 +18,7 @@ def load_racing_line(path: str | Path) -> RacingLine:
         if not {"x_m", "y_m"}.issubset(fields):
             raise ValueError("Racing line CSV must have x_m,y_m columns.")
         columns = [fields.index("x_m"), fields.index("y_m")]
-        if "speed_mps" in fields:
+        if include_speed and "speed_mps" in fields:
             columns.append(fields.index("speed_mps"))
         data = np.loadtxt(file, delimiter=",", usecols=columns, ndmin=2)
     return RacingLine(data[:, :2], speeds=data[:, 2] if len(columns) == 3 else None)

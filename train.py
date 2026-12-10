@@ -22,7 +22,7 @@ from ai_racing.planning.track_phases import TRACK_PHASES, TrackPhases, build_tra
 from ai_racing.simulation import CenterlineSimulation, PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 from ai_racing.simulation.racing_env import RacingEnv
-from ai_racing.tracks import RacingLine, load_racing_line
+from ai_racing.tracks import load_racing_line
 from ai_racing.tracks.catalog import load_track, track_csv_path
 
 logger = logging.getLogger(__name__)
@@ -79,9 +79,22 @@ def _train_ppo() -> int:
     parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
     parser.add_argument("--start-speed", type=float, help="Starting speed in m/s when no planned speed is available.")
     parser.add_argument(
-        "--racing-line", type=Path, help="Saved plan directory or racing-line CSV for progress reward and episode starts.",
+        "--racing-line", type=Path, help="Use one saved plan or CSV for both episode starts and progress reward.",
     )
-    parser.add_argument("--phase-plan", type=Path, help="Saved plan for phase diagnostics. Defaults to the reset plan or the track's latest plan.")
+    parser.add_argument("--reset-racing-line", type=Path, help="Saved plan directory or CSV for episode starts.")
+    parser.add_argument(
+        "--no-reset-racing-line", dest="reset_racing_line", action="store_const", const=False,
+        help="Sample episode starts from the centerline.",
+    )
+    parser.add_argument("--progress-racing-line", type=Path, help="Saved plan directory or CSV for progress reward.")
+    parser.add_argument(
+        "--no-progress-racing-line", dest="progress_racing_line", action="store_const", const=False,
+        help="Measure progress reward along the centerline.",
+    )
+    parser.add_argument(
+        "--phase-plan", type=Path,
+        help="Saved plan for phase diagnostics. Defaults to the reset plan, progress plan, or the track's latest plan.",
+    )
     parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
     parser.add_argument(
         "--reset-from-buffer", action=argparse.BooleanOptionalAction,
@@ -160,20 +173,31 @@ def _train_ppo() -> int:
                         "rollout_steps", defaults["rollout_steps"],
                     )
                 saved_settings = {**saved_settings, "num_mini_batches": (frames + size - 1) // size}
-        if args.racing_line is None and saved_settings.get("racing_line") is not None:
-            args.racing_line = Path(saved_settings["racing_line"])
-        reset_samples = racing_line = None
-        if args.racing_line is not None:
-            args.racing_line = plan_csv_path(args.racing_line.expanduser()).resolve()
-            plan_summary = read_plan_summary(args.racing_line)
-            if args.track is None and saved_settings.get("track") is None and plan_summary is not None:
-                args.track = plan_summary["track"]
-            samples = read_plan_reset_samples(args.racing_line)
+        for name in ("reset_racing_line", "progress_racing_line"):
+            path = getattr(args, name)
+            if path is None:
+                path = args.racing_line or saved_settings.get(name, saved_settings.get("racing_line"))
+            setattr(args, name, plan_csv_path(Path(path).expanduser()).resolve() if path else None)
+        reset_line_path, progress_line_path = args.reset_racing_line, args.progress_racing_line
+        args.racing_line = reset_line_path if reset_line_path == progress_line_path else None
+        if args.track is None and saved_settings.get("track") is None:
+            for path in (reset_line_path, progress_line_path):
+                plan_summary = read_plan_summary(path) if path is not None else None
+                if plan_summary is not None:
+                    args.track = plan_summary["track"]
+                    break
+        reset_samples = reset_racing_line = None
+        if reset_line_path is not None:
+            samples = read_plan_reset_samples(reset_line_path)
             if samples is None:
-                racing_line = load_racing_line(args.racing_line)
+                reset_racing_line = load_racing_line(reset_line_path)
             else:
-                racing_line = RacingLine(samples[:, :2])
                 reset_samples = torch.from_numpy(samples)
+        progress_racing_line = None
+        if progress_line_path is not None:
+            progress_racing_line = reset_racing_line if progress_line_path == reset_line_path else None
+            if progress_racing_line is None:
+                progress_racing_line = load_racing_line(progress_line_path, include_speed=False)
         for name, default in defaults.items():
             if getattr(args, name) is None:
                 setattr(args, name, saved_settings.get(name, default) if name != "updates" else default)
@@ -195,7 +219,7 @@ def _train_ppo() -> int:
             saved_phase_plan = Path(saved_settings["phase_plan"])
             if saved_phase_plan.is_file():
                 args.phase_plan = saved_phase_plan
-        args.phase_plan = _resolve_phase_plan(args.track, args.phase_plan, args.racing_line)
+        args.phase_plan = _resolve_phase_plan(args.track, args.phase_plan, reset_line_path or progress_line_path)
         phase_path = track_phases_path(args.phase_plan) if args.phase_plan is not None else None
         if phase_path is not None and phase_path.is_file():
             phases = TrackPhases.load(phase_path)
@@ -211,7 +235,8 @@ def _train_ppo() -> int:
         env_options = dict(
             controller_dt=args.controller_dt,
             start_speed=args.start_speed, episode_seconds=args.episode_seconds,
-            command_smoothing=args.command_smoothing, racing_line=racing_line, reset_samples=reset_samples,
+            command_smoothing=args.command_smoothing, reset_samples=reset_samples,
+            reset_racing_line=reset_racing_line, progress_racing_line=progress_racing_line,
             reset_speed_reduction=args.reset_speed_reduction, longitudinal_gain=args.longitudinal_gain,
         )
         env = RacingEnv(track, vehicle, num_envs=args.num_envs, reset_from_buffer=args.reset_from_buffer, **env_options)
@@ -228,6 +253,8 @@ def _train_ppo() -> int:
             },
             "track": str(track_path.resolve()) if track_path.is_file() else args.track,
             "racing_line": str(args.racing_line) if args.racing_line is not None else None,
+            "reset_racing_line": str(reset_line_path) if reset_line_path is not None else None,
+            "progress_racing_line": str(progress_line_path) if progress_line_path is not None else None,
             "phase_plan": str(args.phase_plan) if args.phase_plan is not None else None,
             "resume": saved is not None,
             "checkpoint": str(resume_path.expanduser().resolve()) if resume_path is not None else None,
@@ -282,13 +309,13 @@ def _train_ppo() -> int:
     return 0
 
 
-def _resolve_phase_plan(track: str, explicit: Path | None, reset_plan: Path | None) -> Path | None:
+def _resolve_phase_plan(track: str, explicit: Path | None, training_plan: Path | None) -> Path | None:
     if explicit is not None:
         path = plan_csv_path(explicit.expanduser()).resolve()
         if not path.is_file():
             raise FileNotFoundError(f"Expected a saved phase plan at {path}.")
-    elif reset_plan is not None:
-        path = reset_plan
+    elif training_plan is not None:
+        path = training_plan
     else:
         path = PPO_RUNS.parents[1] / "planning" / f"{Path(track).stem}_latest" / PLAN_CSV
         if not path.is_file():

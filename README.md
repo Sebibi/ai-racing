@@ -385,16 +385,22 @@ networks share the device selected by `--device`.
 Use `--device cuda` with a CUDA-enabled PyTorch build. `--physics-dt` and
 `--controller-dt` set the integration and policy rates independently.
 
-Use `--racing-line runs/planning/spielberg_latest` or `train.racing_line` to
-sample episode starts from the saved plan and reward signed progress along its
-periodic racing-line spline. Cars start at the sampled position and heading.
-An XY-only CSV uses the spline tangent for heading and `--start-speed` for speed.
-Use `--reset-speed-reduction 10` or `train.reset_speed_reduction` to subtract
-10 m/s from the starting speed, with a minimum speed of zero. Without a racing
-line, cars start at random points on the centerline at `--start-speed` and earn
-centerline progress. Track boundaries, lap timing, and episode progress metrics
-use the centerline station. Cars keep driving after each completed lap. Going off
-track incurs a penalty and ends the episode. Reaching the time limit also ends it.
+Use `--reset-racing-line` (`train.reset_racing_line`) to sample episode starts
+from a saved plan. An XY-only CSV uses the spline tangent for heading and
+`--start-speed` for speed. Use `--reset-speed-reduction 10` or
+`train.reset_speed_reduction` to subtract 10 m/s from the starting speed, with
+a minimum speed of zero. Without a reset line, cars start at random points on
+the centerline at `--start-speed`.
+
+Use `--progress-racing-line` (`train.progress_racing_line`) to reward signed
+progress along that line's periodic spline. Without a progress line, the
+reward uses the centerline. `--racing-line` (`train.racing_line`) sets both
+lines as a shorthand. The individual options override the shorthand and saved
+checkpoint settings. Use `--no-reset-racing-line` or `--no-progress-racing-line`
+to select the centerline explicitly when overriding a config or checkpoint.
+Track boundaries, lap timing, and episode progress metrics use the centerline
+station. Cars keep driving after each completed lap. Going off track incurs a
+penalty and ends the episode. Reaching the time limit also ends it.
 
 Enable `--reset-from-buffer` or set `train.reset_from_buffer: true` to sample
 training starts from the latest PPO rollout. A state qualifies when the car is
@@ -437,7 +443,8 @@ corner phases and mark where planned braking begins. The braking window starts
 `--braking-lead-percent` and `--max-braking-lead-m` to tune it. The braking
 label can overlap a straight or corner phase, including during trail braking.
 `--phase-plan` selects the plan used for these diagnostics. It defaults to the
-episode reset plan or the latest plan for the selected track. Without a plan,
+episode reset plan, the progress plan, or the latest plan for the selected track.
+Without a plan,
 PPO uses the track geometry for the corner phases. Training saves a copy of the
 phase labels with its checkpoint. To label an existing plan and refresh its
 plots, run:

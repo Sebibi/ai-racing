@@ -166,6 +166,62 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
     assert np.ptp(telemetry["reference_speed_mps"]) > 0
 
 
+@pytest.mark.parametrize(("use_reset_line", "use_progress_line"), [(True, True), (True, False), (False, True)])
+def test_training_selects_reset_and_progress_lines_independently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_reset_line: bool, use_progress_line: bool,
+) -> None:
+    track = circle(radius=50, track_width=20, samples=32)
+    stations = track.knot_stations[:-1]
+    reference = CenterlineReference(track, 27).sample(stations)
+    starts = torch.column_stack((0.94 * reference["position"], reference["speed"], stations, reference["yaw"]))
+    reset_path = tmp_path / "starts.csv"
+    np.savetxt(reset_path, starts.numpy(), delimiter=",", comments="", header="x_m,y_m,speed_mps,track_station_m,yaw_rad")
+    progress_path = tmp_path / "progress.csv"
+    progress_points = 1.08 * reference["position"].roll(-8, dims=0)
+    np.savetxt(progress_path, torch.column_stack((progress_points, torch.zeros_like(stations))).numpy(),
+               delimiter=",", comments="", header="x_m,y_m,speed_mps")
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"train": {
+        "reset_racing_line": reset_path.name if use_reset_line else None,
+        "progress_racing_line": progress_path.name if use_progress_line else None,
+    }}), encoding="utf-8")
+
+    def check_environment(controller, env, settings, log_metrics, **kwargs):
+        before = env.reset()
+        expected_speed = 27.0 if use_reset_line else 18.0
+        expected_radius = 47.0 if use_reset_line else 50.0
+        torch.testing.assert_close(before["speed_mps"], torch.full_like(before["speed_mps"], expected_speed))
+        radius = before["position"].norm(dim=-1)
+        torch.testing.assert_close(radius, torch.full_like(radius, expected_radius), atol=2e-4, rtol=0)
+        after = env.step(before.set("action", torch.zeros_like(before["position"])))["next"]
+        if use_progress_line:
+            torch.testing.assert_close(env.racing_line.sample_center(0), progress_points[0].to(radius))
+            racing_center = env.racing_line.sample_center(before["racing_station"])
+            tangent = env.racing_line.sample_center(before["racing_station"], derivative=1)
+            along_line = ((before["position"] - racing_center) * tangent).sum(dim=-1)
+            torch.testing.assert_close(along_line, torch.zeros_like(along_line), atol=1e-4, rtol=0)
+            key = "racing_station"
+        else:
+            assert "racing_station" not in before
+            key = "station"
+        expected_reward = (after[key] - before[key]) / (50 * env.controller_dt)
+        torch.testing.assert_close(after["reward_terms", "progress"], expected_reward)
+        return {"frames": 0}
+
+    output = tmp_path / "training"
+    monkeypatch.setattr(train, "train_ppo", check_environment)
+    monkeypatch.setattr(train, "load_track", lambda _: track)
+    monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", tmp_path / "latest.pt")
+    monkeypatch.setattr(sys, "argv", [
+        "train.py", "--config", str(config), "--num-envs", "4", "--eval-interval", "0",
+        "--wandb-mode", "disabled", "--output-dir", str(output),
+    ])
+    assert train.main() == 0
+    saved = read_ppo_checkpoint(output / "policy.pt")["configuration"]
+    assert saved["reset_racing_line"] == (str(reset_path) if use_reset_line else None)
+    assert saved["progress_racing_line"] == (str(progress_path) if use_progress_line else None)
+
+
 def test_training_publishes_policy_and_playback_uses_saved_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -210,7 +266,10 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
         state = env.reset()
         torch.testing.assert_close(state["speed_mps"], torch.full((2,), 22.0))
-        torch.testing.assert_close(state["position"], env.racing_line.sample_center(state["racing_station"]))
+        if env.racing_line is not None:
+            torch.testing.assert_close(state["position"], env.racing_line.sample_center(state["racing_station"]))
+        else:
+            assert "racing_station" not in state
         assert controller.longitudinal_gain == env.longitudinal_gain
         assert env.reset_from_buffer == controller.configuration["reset_from_buffer"]
         if evaluation_env is not None:
@@ -306,6 +365,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["hidden_size"] == 8
     assert train_settings["device"] == "cpu"
     assert train_settings["racing_line"] == str(plan_csv)
+    assert train_settings["reset_racing_line"] == train_settings["progress_racing_line"] == str(plan_csv)
     assert train_settings["phase_plan"] == str(plan_csv)
     assert train_settings["reset_speed_reduction"] == 10
     assert train_settings["reset_from_buffer"] is True
@@ -377,6 +437,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     controller.configuration.pop("num_mini_batches")
     controller.configuration.pop("longitudinal_gain")
     controller.configuration.pop("min_fx")
+    controller.configuration.pop("reset_racing_line")
+    controller.configuration.pop("progress_racing_line")
     controller.configuration["clip_param"] = controller.configuration.pop("clip_epsilon")
     controller.configuration.pop("clip_value")
     controller.configuration["minibatch_size"] = 4
@@ -394,7 +456,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     for name, options, mass, overrides in (
         ("resumed", ["--resume", "--clip-epsilon", "0.25", "--no-use-clipped-value-loss"], 750,
          {"clip_epsilon": 0.25, "use_clipped_value_loss": False}),
-        ("selected", ["--checkpoint", str(legacy), "--mass", "800", "--no-reset-from-buffer"], 800,
+        ("selected", ["--checkpoint", str(legacy), "--mass", "800", "--no-reset-from-buffer",
+                      "--no-progress-racing-line"], 800,
          {**legacy_defaults, "clip_value": 0.15}),
     ):
         monkeypatch.setattr(sys, "argv", [
@@ -408,6 +471,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         assert resumed_settings["checkpoint"] == str(latest if name == "resumed" else legacy)
         assert resumed_settings["mass"] == mass
         assert resumed_settings["reset_from_buffer"] == (name == "resumed")
+        assert resumed_settings["reset_racing_line"] == str(plan_csv)
+        assert resumed_settings["progress_racing_line"] == (str(plan_csv) if name == "resumed" else None)
         continued = read_ppo_checkpoint(latest)
         assert all(torch.equal(param, initial_weights[key]) for key, param in saved["actor"].items())
         assert any(not torch.equal(param, initial_weights[key]) for key, param in continued["actor"].items())
