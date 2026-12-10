@@ -39,12 +39,12 @@ train:
   ppo_epochs: 5
   learning_rate: 1.0e-3
   desired_kl: 0.01
-  lr_update_ratio: 1.5  # Multiplier or divisor for KL-based learning-rate updates.
+  lr_update_ratio: 1.1  # Multiplier or divisor for KL-based learning-rate updates.
   min_lr: 1.0e-5
   max_lr: 1.0e-3
   entropy_coef: 0.01
   clip_epsilon: 0.2  # Actor probability ratios.
-  clip_value: 1.0  # Critic value predictions.
+  clip_value: 0.2  # Critic value predictions.
   use_clipped_value_loss: true
   value_loss_coef: 1.0
   max_grad_norm: 1.0
