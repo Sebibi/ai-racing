@@ -27,7 +27,7 @@ train:
   racing_line: null  # Set a saved plan for progress reward and episode starts.
   phase_plan: null  # Defaults to the reset plan or the latest plan for this track.
   reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
-  reset_from_buffer: false  # Use on-track states from recent PPO rollouts for training resets.
+  reset_from_buffer: false  # Mix on-track states from the latest PPO rollout with configured starts.
 
   longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
   command_smoothing: 0.01

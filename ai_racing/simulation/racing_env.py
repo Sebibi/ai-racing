@@ -170,50 +170,59 @@ class RacingEnv(EnvBase):
         return (minimum + (maximum - minimum) * draws).ceil().to(torch.int64).clamp(1, self.max_steps)
 
     @torch.no_grad()
-    def update_reset_buffer(self, next_states: TensorDictBase) -> None:
-        """Keep the latest rollout with usable on-track states for episode resets."""
+    def update_reset_buffer(self, rollout: TensorDictBase) -> None:
+        """Keep starts from the latest rollout that led to an on-track step."""
         if not self.reset_from_buffer:
             return
-        keys = ("position", "velocity", "station", "yaw", "local_acceleration", "previous_action")
+        rows = self._pack_reset_states(rollout)
+        on_track = (rollout["track_offset"].abs() <= 1) & ~rollout["next", "off_track"]
+        rows = rows[on_track.reshape(-1) & rows.isfinite().all(dim=-1)]
+        if not len(rows):
+            self._rollout_reset_states = None
+            return
+        # Add at least one configured start per nine rollout states to keep sampling the full track.
+        fresh = self._sample_configured_start(torch.Size([math.ceil(len(rows) / 9)]))
+        self._rollout_reset_states = torch.cat((rows, self._pack_reset_states(fresh)))
+
+    def _pack_reset_states(self, states: TensorDictBase) -> Tensor:
+        parts = (
+            states["position"], states["velocity"], states["station"][..., None].remainder(self.lap_length),
+            states["yaw"][..., None], states["local_acceleration"], states["previous_action"],
+        )
         if self.racing_line is not None:
-            keys = (*keys, "racing_station")
-        states = next_states.select(*keys, "off_track").reshape(-1)
-        # Start a new unwrapped lap counter from each stored position when it is sampled.
-        states.set("station", states["station"].remainder(self.lap_length))
-        if self.racing_line is not None:
-            states.set("racing_station", states["racing_station"].remainder(self.racing_line.lap_length))
-        rows = torch.column_stack(tuple(states[key] for key in keys))
-        usable = ~states["off_track"] & rows.isfinite().all(dim=-1)
-        rows = rows[usable]
-        if rows.shape[0]:
-            self._rollout_reset_states = rows
+            parts = (*parts, states["racing_station"][..., None].remainder(self.racing_line.lap_length))
+        return torch.cat(parts, dim=-1).flatten(end_dim=-2)
+
+    def _sample_reset_states(self, rows: Tensor, batch_size: torch.Size) -> TensorDictBase:
+        indices = torch.randint(len(rows), batch_size, device=self.device, generator=self._rng)
+        sizes = (2, 2, 1, 1, 2, 2, 1) if self.racing_line is not None else (2, 2, 1, 1, 2, 2)
+        position, velocity, station, yaw, acceleration, previous_action, *racing_station = (
+            rows[indices].split(sizes, dim=-1)
+        )
+        state = TensorDict({
+            "position": position,
+            "station": station.squeeze(-1),
+            "yaw": yaw.squeeze(-1),
+            "velocity": velocity,
+            "local_acceleration": acceleration,
+            "previous_action": previous_action,
+        }, batch_size=batch_size, device=self.device)
+        if racing_station:
+            state.set("racing_station", racing_station[0].squeeze(-1))
+        return state
+
+    def _sample_configured_start(self, batch_size: torch.Size) -> TensorDictBase:
+        if self._reset_states is not None:
+            return self._sample_reset_states(self._reset_states, batch_size)
+        stations = torch.rand(batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng)
+        state = self.reference.initial_state(stations * self.lap_length)
+        return state.set("previous_action", torch.zeros_like(state["position"]))
 
     def _initial(self) -> TensorDictBase:
-        reset_states = self._rollout_reset_states
-        if reset_states is None:
-            reset_states = self._reset_states
-        if reset_states is None:
-            stations = torch.rand(
-                self.batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng,
-            ) * self.lap_length
-            state = self.reference.initial_state(stations)
-            state.set("previous_action", torch.zeros_like(state["position"]))
+        if self._rollout_reset_states is None:
+            state = self._sample_configured_start(self.batch_size)
         else:
-            indices = torch.randint(reset_states.shape[0], self.batch_size, device=self.device, generator=self._rng)
-            sizes = (2, 2, 1, 1, 2, 2, 1) if self.racing_line is not None else (2, 2, 1, 1, 2, 2)
-            position, velocity, station, yaw, acceleration, previous_action, *racing_station = (
-                reset_states[indices].split(sizes, dim=-1)
-            )
-            state = TensorDict({
-                "position": position,
-                "station": station.squeeze(-1),
-                "yaw": yaw.squeeze(-1),
-                "velocity": velocity,
-                "local_acceleration": acceleration,
-                "previous_action": previous_action,
-            }, batch_size=self.batch_size, device=self.device)
-            if racing_station:
-                state.set("racing_station", racing_station[0].squeeze(-1))
+            state = self._sample_reset_states(self._rollout_reset_states, self.batch_size)
         state, _ = self._observe(state)
         stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)

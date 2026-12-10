@@ -85,7 +85,7 @@ def _train_ppo() -> int:
     parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
     parser.add_argument(
         "--reset-from-buffer", action=argparse.BooleanOptionalAction,
-        help="Reset training cars to random on-track states from the latest usable PPO rollout.",
+        help="Mix successful on-track states from the latest PPO rollout with configured training starts.",
     )
     parser.add_argument(
         "--episode-seconds", type=float, nargs="+", metavar="SECONDS",

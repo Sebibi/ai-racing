@@ -84,40 +84,74 @@ def test_progress_reward_uses_racing_line_spline_across_its_lap_seam() -> None:
 def test_buffer_resets_sample_on_track_states_and_restart_episode_counters(with_racing_line: bool) -> None:
     track = circle(radius=50, track_width=20)
     line = RacingLine(0.9 * track.sample_center(track.knot_stations[:-1])) if with_racing_line else None
-    env = RacingEnv(track, PointMass(), num_envs=4, controller_dt=0.1, start_speed=18, episode_seconds=1,
+    env = RacingEnv(track, PointMass(), num_envs=32, controller_dt=0.1, start_speed=18, episode_seconds=1,
                     racing_line=line, reset_from_buffer=True)
     env.set_seed(42)
     state = env.reset()
     torch.testing.assert_close(state["speed_mps"], torch.full_like(state["speed_mps"], 18))
+    action = torch.zeros_like(state["position"])
+    action[:, 0] = torch.linspace(0.05, 0.2, len(action))
+    state = env.step(state.set("action", action))["next"].exclude("reward")
     state["station"] += track.lap_length
     if line is not None:
         state["racing_station"] -= line.lap_length
-    state["position"][3] *= 1.5
-    state["episode_steps"][:2] = env.max_steps - 1
-    action = torch.full_like(state["position"], 0.1)
-    next_states = env.step(state.set("action", action))["next"]
-    assert next_states["off_track"].tolist() == [False, False, False, True]
-    assert next_states["truncated"].flatten().tolist() == [True, True, False, False]
+    state["position"][-1] *= 1.5
+    state["episode_steps"][:-2] = env.max_steps - 1
+    rollout = env.step(state.set("action", action))
+    next_states = rollout["next"]
+    assert next_states["off_track"].nonzero().flatten().tolist() == [31]
+    assert next_states["truncated"][:-2].all()
 
-    env.update_reset_buffer(next_states.unsqueeze(-1))
-    unusable = next_states.clone().set("off_track", torch.ones_like(next_states["off_track"]))
-    env.update_reset_buffer(unusable)
+    env.update_reset_buffer(rollout.unsqueeze(-1))
     reset = env.maybe_reset(next_states.clone())
 
-    torch.testing.assert_close(reset[2], next_states[2])
+    torch.testing.assert_close(reset[-2], next_states[-2])
     restarted = reset[next_states["done"].squeeze(-1)]
-    usable = next_states[~next_states["off_track"]]
+    usable = rollout[~next_states["off_track"]]
     matches = (restarted["position"][:, None] == usable["position"]).all(dim=-1)
-    assert (matches.sum(dim=1) == 1).all()
-    source = usable[matches.to(torch.int64).argmax(dim=1)]
+    from_rollout = matches.any(dim=1)
+    assert from_rollout.any() and (~from_rollout).any()
+    assert not (restarted["position"] == state["position"][-1]).all(dim=-1).any()
+    fresh_speeds = restarted["speed_mps"][~from_rollout]
+    torch.testing.assert_close(fresh_speeds, torch.full_like(fresh_speeds, 18))
+    buffered = restarted[from_rollout]
+    source = usable[matches[from_rollout].to(torch.int64).argmax(dim=1)]
     for key in ("position", "velocity", "yaw", "previous_action", "local_acceleration", "observation"):
-        torch.testing.assert_close(restarted[key], source[key])
-    torch.testing.assert_close(restarted["episode_start"], source["station"].remainder(track.lap_length))
+        torch.testing.assert_close(buffered[key], source[key])
+    torch.testing.assert_close(buffered["episode_start"], source["station"].remainder(track.lap_length))
     torch.testing.assert_close(restarted["station"], restarted["episode_start"])
     if line is not None:
-        torch.testing.assert_close(restarted["racing_station"], source["racing_station"].remainder(line.lap_length))
+        torch.testing.assert_close(buffered["racing_station"], source["racing_station"].remainder(line.lap_length))
     for key in ("episode_steps", "episode_return", "lap_count", "lap_steps", "done"):
         assert not restarted[key].any()
+
+
+def test_buffer_clears_after_all_cars_crash_on_the_first_step() -> None:
+    track = circle(radius=50)
+    env = RacingEnv(track, PointMass(), num_envs=8, controller_dt=0.1, start_speed=18, episode_seconds=1,
+                    reset_from_buffer=True)
+    env.set_seed(42)
+    state = env.reset()
+    state["position"][:] = torch.tensor([50.9, 0.])
+    state["velocity"][:] = torch.tensor([50., 0.])
+    state["yaw"].zero_()
+    state["station"].zero_()
+    action = torch.zeros_like(state["position"])
+    rollout = env.step(state.set("action", action))
+    edge = rollout["next"]
+    assert not edge["off_track"].any()
+
+    env.update_reset_buffer(rollout)
+    reset = env.reset()
+    assert (reset["position"] == state["position"]).all(dim=-1).any()
+    assert not (reset["position"] == edge["position"]).all(dim=-1).any()
+
+    crash = env.step(edge.set("action", action))
+    assert crash["next", "off_track"].all()
+    env.update_reset_buffer(crash)
+    recovered = env.reset()
+    torch.testing.assert_close(recovered["speed_mps"], torch.full_like(recovered["speed_mps"], 18))
+    assert not env.step(recovered.set("action", action))["next", "off_track"].any()
 
 
 def test_random_timeouts_only_resample_for_cars_that_reset() -> None:
