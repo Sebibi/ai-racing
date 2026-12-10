@@ -2,6 +2,7 @@ import math
 from collections.abc import Sequence
 
 import torch
+from scipy.spatial import cKDTree
 from tensordict import TensorDict, TensorDictBase
 from torch import Tensor
 from torchrl.data import Bounded, Categorical, Composite, Unbounded
@@ -15,10 +16,20 @@ from ai_racing.controllers.ppo import (
     ppo_force_scale,
     validate_longitudinal_gain,
 )
-from ai_racing.tracks import Track
+from ai_racing.tracks import RacingLine, Track
 
 from .centerline import CenterlineReference, period_ticks, split_ticks
 from .point_mass import PointMass
+
+
+def _reset_station_hint(path: Track | RacingLine, position: Tensor) -> Tensor:
+    # Seed reset projections once with nearby points on the spline, including its original knots.
+    length = path.lap_length
+    grid = torch.arange(0, length.item(), 2, device=length.device, dtype=length.dtype)
+    stations = torch.cat((path.knot_stations[:-1], grid))
+    tree = cKDTree(path.sample_center(stations).detach().cpu().numpy())
+    _, indices = tree.query(position.detach().cpu().numpy())
+    return stations[torch.as_tensor(indices, device=length.device)]
 
 
 class RacingEnv(EnvBase):
@@ -32,7 +43,7 @@ class RacingEnv(EnvBase):
         self, track: Track, vehicle: PointMass, *, num_envs: int, controller_dt: float,
         start_speed: float, episode_seconds: float | Sequence[float], command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
         reset_samples: Tensor | None = None, reset_speed_reduction: float = RESET_SPEED_REDUCTION,
-        longitudinal_gain: float = DEFAULT_LONGITUDINAL_GAIN,
+        longitudinal_gain: float = DEFAULT_LONGITUDINAL_GAIN, racing_line: RacingLine | None = None,
     ) -> None:
         if num_envs < 1:
             raise ValueError("num_envs must be positive.")
@@ -60,6 +71,7 @@ class RacingEnv(EnvBase):
         super().__init__(device=length.device, batch_size=batch_size)
         self.vehicle = vehicle
         self.reference = CenterlineReference(track, start_speed)
+        self.racing_line = racing_line.to(length) if racing_line is not None else None
         self.features = RacingFeatures(track)
         self.controller_dt = controller_dt
         self.command_smoothing = command_smoothing
@@ -76,6 +88,15 @@ class RacingEnv(EnvBase):
         self._physics_phase = 0
         self._rng: torch.Generator | None = None
         reset_states = None
+        racing_stations = None
+        if self.racing_line is not None and reset_samples is None:
+            racing_stations = self.racing_line.knot_stations[:-1]
+            reference_speed = None if self.racing_line.has_speed_profile else start_speed
+            line_reference = CenterlineReference(track, reference_speed, racing_line=self.racing_line)
+            samples = line_reference.sample(racing_stations)
+            position = samples["position"]
+            station = self.reference.project(position, _reset_station_hint(track, position))
+            reset_samples = torch.column_stack((position, samples["speed"], station, samples["yaw"]))
         if reset_samples is not None:
             if reset_samples.ndim != 2 or reset_samples.shape[1] != 5 or reset_samples.shape[0] == 0:
                 raise ValueError("Reference lap must contain reset samples with x, y, speed, station, and yaw.")
@@ -86,14 +107,23 @@ class RacingEnv(EnvBase):
             speed = (speed - reset_speed_reduction).clamp_min(0)
             velocity = speed * torch.cat((yaw.cos(), yaw.sin()), dim=-1)
             reset_states = torch.cat((position, velocity, station.remainder(length), yaw), dim=-1)
+            if self.racing_line is not None and racing_stations is None:
+                # Saved plan rows usually match the spline knots in order, even at a crossing.
+                knots = self.racing_line.knot_stations[:len(position)]
+                if len(knots) == len(position) and torch.equal(self.racing_line.sample_center(knots), position):
+                    racing_stations = knots.remainder(self.racing_line.lap_length)
+                else:
+                    hint = _reset_station_hint(self.racing_line, position)
+                    racing_stations = self.racing_line.project(position, hint)
         self.register_buffer("_reset_states", reset_states)
+        self.register_buffer("_reset_racing_stations", racing_stations)
 
         def unbounded(*shape: int, dtype: torch.dtype = length.dtype) -> Unbounded:
             return Unbounded((*batch_size, *shape), device=length.device, dtype=dtype)
 
         self.action_spec = Bounded(-1, 1, (*batch_size, 2), device=length.device, dtype=length.dtype)
         self.reward_spec = unbounded(1)
-        self.observation_spec = Composite(
+        observation_spec = Composite(
             position=unbounded(2), velocity=unbounded(2), yaw=unbounded(), station=unbounded(),
             local_acceleration=unbounded(2), previous_action=self.action_spec.clone(),
             observation=unbounded(PPO_FEATURES), speed_mps=unbounded(), track_offset=unbounded(),
@@ -109,6 +139,9 @@ class RacingEnv(EnvBase):
             off_track=Categorical(2, batch_size, dtype=torch.bool, device=length.device),
             shape=batch_size, device=length.device,
         )
+        if self.racing_line is not None:
+            observation_spec["racing_station"] = unbounded()
+        self.observation_spec = observation_spec
         self.done_spec = Composite({
             key: Categorical(2, (*batch_size, 1), dtype=torch.bool, device=length.device)
             for key in ("done", "terminated", "truncated")
@@ -148,6 +181,8 @@ class RacingEnv(EnvBase):
                 "velocity": velocity,
                 "local_acceleration": torch.zeros_like(position),
             }, batch_size=self.batch_size, device=self.device)
+            if self._reset_racing_stations is not None:
+                state.set("racing_station", self._reset_racing_stations[indices])
         state, _ = self._observe(state.set("previous_action", torch.zeros_like(state["position"])))
         stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)
@@ -184,11 +219,17 @@ class RacingEnv(EnvBase):
         state = tensordict
         for ticks, _ in split_ticks(self._control_ticks, self._physics_ticks, self._physics_phase):
             dt = self.vehicle.dt * (ticks / self._physics_ticks)
-            state = self.reference.advance(self.vehicle, state, force, dt=dt)
+            next_state = self.reference.advance(self.vehicle, state, force, dt=dt)
+            if self.racing_line is not None:
+                # Use centerline motion as a local hint while keeping the line's own unwrapped station.
+                hint = state["racing_station"] + (next_state["station"] - state["station"])
+                next_state.set("racing_station", self.racing_line.project(next_state["position"], hint))
+            state = next_state
         self._physics_phase = (self._physics_phase + self._control_ticks) % self._physics_ticks
 
         state, offset = self._observe(state.set("previous_action", command))
-        progress = state["station"] - tensordict["station"]
+        progress_key = "station" if self.racing_line is None else "racing_station"
+        progress = state[progress_key] - tensordict[progress_key]
         start = tensordict["episode_start"]
         steps = tensordict["episode_steps"] + 1
         off_track = offset.abs() > 1

@@ -165,9 +165,29 @@ class RacingLine(nn.Module):
     def lap_length(self) -> Tensor:
         return self._stations[-1].clone()
 
+    @property
+    def knot_stations(self) -> Tensor:
+        """Racing-line spline breakpoints including the closing lap station."""
+        return self._stations.clone()
+
     def sample_center(self, station: Tensor | float, *, derivative: int = 0) -> Tensor:
         """Evaluate the racing line with periodic wrapping."""
         return _sample_spline(self._stations, self._coefficients, station, derivative)
+
+    def project(self, position: Tensor, station: Tensor) -> Tensor:
+        """Minimize squared distance near a station hint while preserving unwrapped progress."""
+        for _ in range(2):
+            offset, cubic, quadratic, linear, constant = _spline_segment(self._stations, self._coefficients, station)
+            center = ((cubic * offset + quadratic) * offset + linear) * offset + constant
+            residual = position - center
+            tangent = (3 * cubic * offset + 2 * quadratic) * offset + linear
+            second = 6 * cubic * offset + 2 * quadratic
+            tangent_sq = tangent.square().sum(dim=-1)
+            slope = tangent_sq - (residual * second).sum(dim=-1)
+            # Fall back to the tangent step when the local distance has too little positive curvature.
+            denominator = torch.where(slope > 0.5 * tangent_sq, slope, tangent_sq).clamp_min(1e-6)
+            station = station + (residual * tangent).sum(dim=-1) / denominator
+        return station
 
     @property
     def has_speed_profile(self) -> bool:
@@ -196,11 +216,7 @@ class RacingLine(nn.Module):
 def _sample_spline(
     knots: Tensor, coefficients: Tensor, station: Tensor | float, derivative: int
 ) -> Tensor:
-    station = torch.as_tensor(station, device=knots.device, dtype=knots.dtype)
-    station = torch.remainder(station, knots[-1]).contiguous()
-    segment = torch.searchsorted(knots[1:-1], station, right=True)
-    offset = (station - knots[segment]).reshape(station.shape + (1,) * (coefficients.ndim - 2))
-    cubic, quadratic, linear, constant = coefficients[segment].unbind(dim=station.ndim)
+    offset, cubic, quadratic, linear, constant = _spline_segment(knots, coefficients, station)
     if derivative == 0:
         return ((cubic * offset + quadratic) * offset + linear) * offset + constant
     if derivative == 1:
@@ -208,6 +224,17 @@ def _sample_spline(
     if derivative == 2:
         return 6 * cubic * offset + 2 * quadratic
     raise ValueError("Derivative order must be 0, 1, or 2.")
+
+
+def _spline_segment(
+    knots: Tensor, coefficients: Tensor, station: Tensor | float,
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    station = torch.as_tensor(station, device=knots.device, dtype=knots.dtype)
+    station = torch.remainder(station, knots[-1]).contiguous()
+    segment = torch.searchsorted(knots[1:-1], station, right=True)
+    offset = (station - knots[segment]).reshape(station.shape + (1,) * (coefficients.ndim - 2))
+    cubic, quadratic, linear, constant = coefficients[segment].unbind(dim=station.ndim)
+    return offset, cubic, quadratic, linear, constant
 
 
 def _open_loop(rows: NDArray[np.float64]) -> NDArray[np.float64]:

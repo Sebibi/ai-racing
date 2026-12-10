@@ -7,6 +7,7 @@ from torchrl.envs import check_env_specs
 from ai_racing.controllers import PPOController
 from ai_racing.simulation import CenterlineSimulation, PointMass
 from ai_racing.simulation.racing_env import RacingEnv
+from ai_racing.tracks import RacingLine
 from ai_racing.tracks.shapes import circle
 
 
@@ -35,12 +36,48 @@ def test_batched_env_preserves_transitions_when_resetting_finished_cars(device: 
     terms = terminal["reward_terms"]
     assert terms["off_track"].tolist() == [-20.0, 0.0, 0.0, 0.0]
     assert terms["lap_completion"].tolist() == [0.0, 0.0, 0.0, 0.0]
+    torch.testing.assert_close(terms["progress"], (terminal["station"] - state["station"]) / (50 * env.controller_dt))
     torch.testing.assert_close(sum(terms.values()), terminal["reward"].squeeze(-1))
     assert next_state["episode_steps"].tolist() == [0, 0, 1, 1]
     assert next_state["lap_count"].tolist() == [0, 0, 1, 0]
     assert not next_state["done"].any()
     torch.testing.assert_close(next_state["station"][2:], terminal["station"][2:])
     torch.testing.assert_close(next_state["track_offset"][:2], torch.zeros(2, device=device))
+
+
+def test_progress_reward_uses_racing_line_spline_across_its_lap_seam() -> None:
+    track = circle(radius=50, track_width=20, samples=32)
+    knots = track.knot_stations[:-1]
+    line = RacingLine(0.9 * track.sample_center(knots.roll(-8)))
+    env = RacingEnv(track, PointMass(dt=0.04), num_envs=2, controller_dt=0.1, start_speed=18,
+                    episode_seconds=0.1, racing_line=line)
+    check_env_specs(env)
+    state = env.reset()
+    torch.testing.assert_close(state["position"], line.sample_center(state["racing_station"]))
+    torch.testing.assert_close(state["speed_mps"], torch.full_like(state["speed_mps"], 18))
+
+    # Cross the line's seam in both directions from positions between its knots and offset from the spline.
+    start = knots.new_tensor([line.lap_length - 0.6, 0.6])
+    delta = knots.new_tensor([1.7, -1.7])
+    stations = torch.stack((start, start + delta))
+    tangent = line.sample_center(stations, derivative=1)
+    normal = torch.stack((-tangent[..., 1], tangent[..., 0]), dim=-1)
+    position, target = line.sample_center(stations) - 2 * torch.nn.functional.normalize(normal, dim=-1)
+    velocity = (target - position) / env.controller_dt
+    center_station = knots[8] + start * (track.lap_length / line.lap_length)
+    state.update({
+        "position": position, "velocity": velocity, "yaw": torch.atan2(velocity[:, 1], velocity[:, 0]),
+        "station": center_station, "episode_start": center_station, "racing_station": start,
+        "action": torch.zeros_like(position),
+    })
+
+    transition, reset = env.step_and_maybe_reset(state)
+    terminal = transition["next"]
+    torch.testing.assert_close(terminal["racing_station"], start + delta, atol=1e-8, rtol=0)
+    torch.testing.assert_close(terminal["reward_terms", "progress"], delta / (50 * env.controller_dt), atol=1e-8, rtol=0)
+    assert (terminal["station"].sub(center_station).sub(delta).abs() > 0.1).all()
+    assert terminal["truncated"].all()
+    torch.testing.assert_close(reset["position"], line.sample_center(reset["racing_station"]))
 
 
 def test_random_timeouts_only_resample_for_cars_that_reset() -> None:

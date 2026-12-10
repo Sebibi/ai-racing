@@ -208,11 +208,14 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
 
     def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None, evaluation_env=None, track_phases=None):
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
-        torch.testing.assert_close(env.reset()["speed_mps"], torch.full((2,), 22.0))
+        state = env.reset()
+        torch.testing.assert_close(state["speed_mps"], torch.full((2,), 22.0))
+        torch.testing.assert_close(state["position"], env.racing_line.sample_center(state["racing_station"]))
         assert controller.longitudinal_gain == env.longitudinal_gain
         if evaluation_env is not None:
             assert evaluation_env is not env
             assert evaluation_env.batch_size.numel() == settings.eval_episodes
+            assert evaluation_env.racing_line is env.racing_line
         minibatches = []
         normal_grid = torch.linspace(-8, 8, 1601, dtype=torch.float64)
         normal_weights = (-0.5 * normal_grid.square()).softmax(dim=0)

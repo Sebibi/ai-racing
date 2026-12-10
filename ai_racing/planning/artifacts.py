@@ -34,12 +34,11 @@ def read_plan_speed_profile(csv_path: Path) -> NDArray[np.float64] | None:
         return np.loadtxt(file, delimiter=",", usecols=[fields.index(name) for name in names], ndmin=2)
 
 
-def read_plan_reset_samples(csv_path: Path) -> NDArray[np.float64]:
-    """Read position, speed, centerline station, and heading from a planned lap."""
+def read_plan_reset_samples(csv_path: Path) -> NDArray[np.float64] | None:
+    """Read planned reset states when all reset columns are available."""
     with csv_path.open(encoding="utf-8-sig", newline="") as file:
         fields = [field.strip() for field in file.readline().strip().removeprefix("#").split(",")]
-        missing = [name for name in _RESET_COLUMNS if name not in fields]
-        if missing:
-            raise ValueError(f"Reference lap {csv_path} is missing reset columns: {', '.join(missing)}.")
+        if not set(_RESET_COLUMNS).issubset(fields):
+            return None
         columns = [fields.index(name) for name in _RESET_COLUMNS]
         return np.loadtxt(file, delimiter=",", usecols=columns, ndmin=2)

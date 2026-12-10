@@ -24,7 +24,7 @@ train:
   physics_dt: 0.1
   controller_dt: 0.1
   start_speed: 18.0
-  racing_line: null  # Set to a saved plan, such as runs/planning/spielberg_latest.
+  racing_line: null  # Set a saved plan for progress reward and episode starts.
   phase_plan: null  # Defaults to the reset plan or the latest plan for this track.
   reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
 
@@ -61,7 +61,7 @@ train:
 
 play:
 
-  # PPO uses centerline progress. Use reference: opt to show a racing line in the plots.
+  # PPO playback measures centerline progress. Use reference: opt to plot the racing line.
   controller: ppo
   checkpoint: null
   reference: opt

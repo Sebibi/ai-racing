@@ -22,6 +22,7 @@ from ai_racing.planning.track_phases import TRACK_PHASES, TrackPhases, build_tra
 from ai_racing.simulation import CenterlineSimulation, PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 from ai_racing.simulation.racing_env import RacingEnv
+from ai_racing.tracks import RacingLine, load_racing_line
 from ai_racing.tracks.catalog import load_track, track_csv_path
 
 logger = logging.getLogger(__name__)
@@ -75,8 +76,10 @@ def _train_ppo() -> int:
     parser.add_argument("--max-fy", type=float, help="Lateral force limit in N.")
     parser.add_argument("--physics-dt", type=float, help="Physics step in seconds.")
     parser.add_argument("--controller-dt", type=float, help="Controller update period in seconds.")
-    parser.add_argument("--start-speed", type=float, help="Speed for random centerline starts in m/s.")
-    parser.add_argument("--racing-line", type=Path, help="Saved plan directory or racing_line.csv for episode starts.")
+    parser.add_argument("--start-speed", type=float, help="Starting speed in m/s when no planned speed is available.")
+    parser.add_argument(
+        "--racing-line", type=Path, help="Saved plan directory or racing-line CSV for progress reward and episode starts.",
+    )
     parser.add_argument("--phase-plan", type=Path, help="Saved plan for phase diagnostics. Defaults to the reset plan or the track's latest plan.")
     parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
     parser.add_argument(
@@ -154,13 +157,18 @@ def _train_ppo() -> int:
                 saved_settings = {**saved_settings, "num_mini_batches": (frames + size - 1) // size}
         if args.racing_line is None and saved_settings.get("racing_line") is not None:
             args.racing_line = Path(saved_settings["racing_line"])
-        reset_samples = None
+        reset_samples = racing_line = None
         if args.racing_line is not None:
             args.racing_line = plan_csv_path(args.racing_line.expanduser()).resolve()
             plan_summary = read_plan_summary(args.racing_line)
             if args.track is None and saved_settings.get("track") is None and plan_summary is not None:
                 args.track = plan_summary["track"]
-            reset_samples = torch.from_numpy(read_plan_reset_samples(args.racing_line))
+            samples = read_plan_reset_samples(args.racing_line)
+            if samples is None:
+                racing_line = load_racing_line(args.racing_line)
+            else:
+                racing_line = RacingLine(samples[:, :2])
+                reset_samples = torch.from_numpy(samples)
         for name, default in defaults.items():
             if getattr(args, name) is None:
                 setattr(args, name, saved_settings.get(name, default) if name != "updates" else default)
@@ -198,7 +206,7 @@ def _train_ppo() -> int:
         env_options = dict(
             controller_dt=args.controller_dt,
             start_speed=args.start_speed, episode_seconds=args.episode_seconds,
-            command_smoothing=args.command_smoothing, reset_samples=reset_samples,
+            command_smoothing=args.command_smoothing, racing_line=racing_line, reset_samples=reset_samples,
             reset_speed_reduction=args.reset_speed_reduction, longitudinal_gain=args.longitudinal_gain,
         )
         env = RacingEnv(track, vehicle, num_envs=args.num_envs, **env_options)

@@ -386,13 +386,15 @@ Use `--device cuda` with a CUDA-enabled PyTorch build. `--physics-dt` and
 `--controller-dt` set the integration and policy rates independently.
 
 Use `--racing-line runs/planning/spielberg_latest` or `train.racing_line` to
-sample episode starts from the saved plan. Cars start at the sampled position
-and heading. Use `--reset-speed-reduction 10` or `train.reset_speed_reduction`
-to subtract 10 m/s from the planned speed, with a minimum speed of zero.
-Without a plan, cars start at random points on the centerline at `--start-speed`.
-The sampled centerline station becomes the start of the new episode. Cars learn
-from signed forward progress and an off-track penalty. Cars keep driving after
-each completed lap. Going off track or reaching the time limit ends the episode.
+sample episode starts from the saved plan and reward signed progress along its
+periodic racing-line spline. Cars start at the sampled position and heading.
+An XY-only CSV uses the spline tangent for heading and `--start-speed` for speed.
+Use `--reset-speed-reduction 10` or `train.reset_speed_reduction` to subtract
+10 m/s from the starting speed, with a minimum speed of zero. Without a racing
+line, cars start at random points on the centerline at `--start-speed` and earn
+centerline progress. Track boundaries, lap timing, and episode progress metrics
+use the centerline station. Cars keep driving after each completed lap. Going off
+track incurs a penalty and ends the episode. Reaching the time limit also ends it.
 PPO multiplies its forward command by `--longitudinal-gain` and clips it to
 `[-1, 1]`. Fresh training defaults to a gain of 1.15. Playback and resumed
 training use the checkpoint's gain, with a fallback of 1.0 for older checkpoints.
