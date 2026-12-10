@@ -385,8 +385,9 @@ pair used by smoothing after gain and clipping and before traction limiting.
 It starts at zero on reset and takes the place of the two lateral coordinates
 at 0 m, which are already represented by the track widths.
 
-Training logs reward, speed, track offset, episode returns, off-track rate,
-lap times, throughput, and PPO diagnostics to Weights & Biases. The default
+Training logs reward, speed, track offset, off-track rate, lap times, throughput,
+and PPO diagnostics to Weights & Biases. Episode reward and progress are divided
+by each completed episode's step count before averaging. The default
 `--wandb-mode offline` stores the run alongside the policy. Use
 `--wandb-mode online --wandb-project ai-racing` to sync during training. Online
 runs read `WANDB_API_KEY` from the repository's ignored `.env` file when the

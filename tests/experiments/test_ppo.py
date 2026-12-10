@@ -15,7 +15,7 @@ import play
 import train
 from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import read_ppo_checkpoint
-from ai_racing.experiments.ppo import _adapt_learning_rate, _evaluate_policy
+from ai_racing.experiments.ppo import _adapt_learning_rate, _evaluate_policy, _rollout_metrics
 from ai_racing.planning.artifacts import PLAN_FORMAT
 from ai_racing.planning.track_phases import PHASE_NAMES, TRACK_PHASES, TrackPhases
 from ai_racing.simulation import CenterlineReference, PointMass
@@ -47,6 +47,25 @@ def test_adaptive_learning_rate_with_custom_settings(rate: float, kl: float, exp
     assert _adapt_learning_rate(
         rate, kl, 0.01, lr_update_ratio=2.0, min_lr=0.0004, max_lr=0.003,
     ) == pytest.approx(expected)
+
+
+def test_episode_metrics_average_per_step_values_across_finished_episodes() -> None:
+    env = RacingEnv(circle(), PointMass(), num_envs=3, controller_dt=0.1, start_speed=18, episode_seconds=1)
+    state = env.reset()
+    state.update({
+        "reward": state["speed_mps"].new_zeros((3, 1)),
+        "done": torch.tensor([[True], [True], [False]]),
+        "episode_steps": torch.tensor([2, 10, 0]),
+        "episode_return": state["speed_mps"].new_tensor([8, 30, 900]),
+        "station": state["episode_start"] + state["station"].new_tensor([12, 20, 900]),
+    })
+
+    metrics = _rollout_metrics(state, env.controller_dt)
+
+    assert metrics["episode/count"].item() == 2
+    assert metrics["episode/reward_per_step"].item() == pytest.approx((8 / 2 + 30 / 10) / 2)
+    assert metrics["episode/progress_m_per_step"].item() == pytest.approx((12 / 2 + 20 / 10) / 2)
+    assert metrics["episode/length_seconds"].item() == pytest.approx(0.6)
 
 
 def test_deterministic_evaluation_counts_clean_laps_and_times_finishers() -> None:

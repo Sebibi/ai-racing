@@ -199,7 +199,8 @@ def train_ppo(
                 raise RuntimeError(f"PPO produced non-finite metrics at update {update}.")
             if metrics["episode/count"] == 0:
                 for key in (
-                    "episode/return", "episode/length_seconds", "episode/progress_m", "episode/off_track_rate",
+                    "episode/reward_per_step", "episode/length_seconds", "episode/progress_m_per_step",
+                    "episode/off_track_rate",
                 ):
                     del metrics[key]
             if metrics["episode/laps_completed"] == 0:
@@ -305,9 +306,14 @@ def _rollout_metrics(next_state: TensorDictBase, controller_dt: float) -> dict[s
     completed = next_state["lap_completed"]
     episodes = done.sum().to(reward.dtype)
     laps = completed.sum().to(reward.dtype)
-    seconds = next_state["episode_steps"] * controller_dt
+    steps = next_state["episode_steps"]
+    seconds = steps * controller_dt
+    steps_safe = steps.clamp_min(1)
+    episode_weight = done.to(reward.dtype) / episodes.clamp_min(1)
     lap_seconds = next_state["lap_steps"] * controller_dt
     progress = next_state["station"] - next_state["episode_start"]
+    reward_per_step = next_state["episode_return"] / steps_safe
+    progress_per_step = progress / steps_safe
     longitudinal, lateral = next_state["previous_action"].unbind(dim=-1)
     return {
         "rollout/reward": reward.mean(),
@@ -321,8 +327,8 @@ def _rollout_metrics(next_state: TensorDictBase, controller_dt: float) -> dict[s
         "episode/laps_completed": laps,
         "episode/timeouts": next_state["truncated"].sum().to(reward.dtype),
         "episode/off_track_rate": next_state["off_track"].sum() / episodes.clamp_min(1),
-        "episode/return": (next_state["episode_return"] * done).sum() / episodes.clamp_min(1),
-        "episode/length_seconds": (seconds * done).sum() / episodes.clamp_min(1),
-        "episode/progress_m": (progress * done).sum() / episodes.clamp_min(1),
+        "episode/reward_per_step": (reward_per_step * episode_weight).sum(),
+        "episode/length_seconds": (seconds * episode_weight).sum(),
+        "episode/progress_m_per_step": (progress_per_step * episode_weight).sum(),
         "episode/lap_time_seconds": (lap_seconds * completed).sum() / laps.clamp_min(1),
     }

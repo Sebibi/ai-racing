@@ -32,7 +32,7 @@ train:
   command_smoothing: 0.01
 
   updates: 2000
-  episode_seconds: [270.0, 330.0]  # Sample a new timeout for each car at reset.
+  episode_seconds: [120.0, 300.0]  # Sample a new timeout for each car at reset.
   rollout_steps: 24
 
   num_mini_batches: 4
