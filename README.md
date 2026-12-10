@@ -376,8 +376,9 @@ Set `--longitudinal-gain 1.0` to run a baseline without the gain.
 `--command-smoothing` penalizes squared changes in the normalized force commands
 after gain and clipping, before the traction limit. It defaults to 0.05, and 0
 disables it. Smoothing starts with the second command of each episode.
-`--episode-seconds` sets the time limit. The actor observes speed, heading,
-track widths, lateral offset, left and right boundary points at 20 lookahead
+Use `--episode-seconds 270 330` to sample each episode's timeout uniformly
+between the two bounds. A single value sets a fixed timeout. The actor observes
+speed, heading, track widths, lateral offset, left and right boundary points at 20 lookahead
 distances from 0 to 400 m, the previous normalized force command, and the latest
 applied longitudinal and lateral acceleration. The previous command is the
 pair used by smoothing after gain and clipping and before traction limiting.

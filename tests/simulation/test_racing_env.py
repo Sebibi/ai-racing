@@ -43,6 +43,26 @@ def test_batched_env_preserves_transitions_when_resetting_finished_cars(device: 
     torch.testing.assert_close(next_state["track_offset"][:2], torch.zeros(2, device=device))
 
 
+def test_random_timeouts_only_resample_for_cars_that_reset() -> None:
+    env = RacingEnv(circle(), PointMass(), num_envs=64, controller_dt=0.1, start_speed=5, episode_seconds=(0.3, 0.7))
+    env.set_seed(42)
+    state = env.reset()
+    limits = state["episode_step_limit"].clone()
+    assert limits.unique().tolist() == [4, 5, 6, 7]
+    env.set_seed(42)
+    torch.testing.assert_close(env.reset()["episode_step_limit"], limits)
+
+    # At the earliest deadline, only the cars that drew it should time out.
+    state["episode_steps"].fill_(limits.min() - 1)
+    actions = torch.zeros_like(state["previous_action"])
+    transition, next_state = env.step_and_maybe_reset(state.set("action", actions))
+    timed_out = limits == limits.min()
+    torch.testing.assert_close(transition["next", "truncated"].squeeze(-1), timed_out)
+    torch.testing.assert_close(next_state["episode_step_limit"][~timed_out], limits[~timed_out])
+    assert (next_state["episode_step_limit"][timed_out] != limits[timed_out]).any()
+    assert (next_state["episode_steps"][timed_out] == 0).all()
+
+
 def test_laps_keep_driving_and_track_time_per_lap(monkeypatch: pytest.MonkeyPatch) -> None:
     env = RacingEnv(circle(), PointMass(), num_envs=1, controller_dt=0.1, start_speed=18, episode_seconds=0.6)
     # Recross the first lap boundary after briefly moving backwards.

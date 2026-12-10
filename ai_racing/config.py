@@ -81,6 +81,10 @@ def _config_options(contents: str, directory: Path, section: str) -> list[str]:
             options.append(f"--{flag}" if value else f"--no-{flag}")
         elif isinstance(value, (str, int, float)):
             options.append(f"--{flag}={_resolve_path(key, str(value), directory)}")
+        elif section == "train" and key == "episode_seconds" and isinstance(value, list):
+            if len(value) != 2 or not all(type(bound) in (int, float) for bound in value):
+                raise ValueError("episode_seconds must contain two numeric bounds.")
+            options.extend([f"--{flag}", *map(str, value)])
         else:
             raise ValueError(f"Option {key!r} must be a scalar value.")
     return options

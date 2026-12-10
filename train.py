@@ -54,7 +54,8 @@ def _train_ppo() -> int:
         "track": "spielberg", "vehicle": "point_mass", "mass": vehicle_defaults.mass,
         "max_fx": vehicle_defaults.max_fx, "min_fx": None, "max_fy": vehicle_defaults.max_fy,
         "physics_dt": vehicle_defaults.dt,
-        "controller_dt": CenterlineSimulation.DEFAULT_CONTROLLER_DT, "start_speed": 18.0, "episode_seconds": 300.0,
+        "controller_dt": CenterlineSimulation.DEFAULT_CONTROLLER_DT, "start_speed": 18.0,
+        "episode_seconds": list(RacingEnv.DEFAULT_EPISODE_SECONDS),
         "command_smoothing": RacingEnv.DEFAULT_COMMAND_SMOOTHING, "num_envs": 64, "hidden_size": 64,
         "longitudinal_gain": DEFAULT_LONGITUDINAL_GAIN,
         "reset_speed_reduction": RacingEnv.RESET_SPEED_REDUCTION,
@@ -78,7 +79,10 @@ def _train_ppo() -> int:
     parser.add_argument("--racing-line", type=Path, help="Saved plan directory or racing_line.csv for episode starts.")
     parser.add_argument("--phase-plan", type=Path, help="Saved plan for phase diagnostics. Defaults to the reset plan or the track's latest plan.")
     parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
-    parser.add_argument("--episode-seconds", type=float, help="Time limit per episode in seconds.")
+    parser.add_argument(
+        "--episode-seconds", type=float, nargs="+", metavar="SECONDS",
+        help="Two bounds for a uniform timeout per episode, or one value for a fixed timeout.",
+    )
     parser.add_argument(
         "--longitudinal-gain", type=float,
         help="Multiplier on PPO throttle and brake before clipping (default for fresh training: 1.15).",
@@ -160,6 +164,8 @@ def _train_ppo() -> int:
         for name, default in defaults.items():
             if getattr(args, name) is None:
                 setattr(args, name, saved_settings.get(name, default) if name != "updates" else default)
+        if isinstance(args.episode_seconds, list) and len(args.episode_seconds) == 1:
+            args.episode_seconds = args.episode_seconds[0]
         settings = PPOTraining(**{name: getattr(args, name) for name in training_defaults})
         for name in ("num_envs", "hidden_size", "cpu_threads"):
             if getattr(args, name) < 1:

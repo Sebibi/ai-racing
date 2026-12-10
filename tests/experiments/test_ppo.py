@@ -175,7 +175,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         "  lr_update_ratio: 2.5\n  min_lr: 0.0002\n  max_lr: 0.0009\n"
         "  entropy_coef: 0.03\n  clip_param: 0.15\n  max_grad_norm: 0.75\n"
         "  use_clipped_value_loss: false\n  value_loss_coef: 0.6\n"
-        "  eval_interval: 2\n  eval_episodes: 2\n  episode_seconds: 1\n",
+        "  eval_interval: 2\n  eval_episodes: 2\n  episode_seconds: [0.9, 1.1]\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(train, "LATEST_PPO_CHECKPOINT", latest)
@@ -278,6 +278,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["mass"] == 750
     assert train_settings["min_fx"] == -18000
     assert train_settings["updates"] == 1
+    assert train_settings["episode_seconds"] == [0.9, 1.1]
     assert train_settings["hidden_size"] == 8
     assert train_settings["device"] == "cpu"
     assert train_settings["racing_line"] == str(plan_csv)
@@ -354,6 +355,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     controller.configuration["clip_param"] = controller.configuration.pop("clip_epsilon")
     controller.configuration.pop("clip_value")
     controller.configuration["minibatch_size"] = 4
+    controller.configuration["episode_seconds"] = 1.0
     legacy_defaults = {
         "lr_update_ratio": 1.5, "min_lr": 1e-5, "max_lr": 1e-2,
         "max_grad_norm": 1.0, "use_clipped_value_loss": True, "value_loss_coef": 1.0,
@@ -384,6 +386,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         assert any(not torch.equal(param, initial_weights[key]) for key, param in continued["actor"].items())
         assert continued["configuration"]["track"] == "oval"
         assert continued["configuration"]["mass"] == mass
+        assert continued["configuration"]["episode_seconds"] == ([0.9, 1.1] if name == "resumed" else 1.0)
         assert continued["configuration"]["num_mini_batches"] == 2
         assert continued["configuration"]["min_fx"] == (-18000 if name == "resumed" else -12000)
         assert continued["configuration"]["longitudinal_gain"] == (1.15 if name == "resumed" else 1.0)

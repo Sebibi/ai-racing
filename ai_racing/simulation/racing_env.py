@@ -1,4 +1,5 @@
 import math
+from collections.abc import Sequence
 
 import torch
 from tensordict import TensorDict, TensorDictBase
@@ -24,19 +25,30 @@ class RacingEnv(EnvBase):
     """Simulate independent cars as one device-local batch for TorchRL."""
 
     DEFAULT_COMMAND_SMOOTHING = 0.05
+    DEFAULT_EPISODE_SECONDS = (270.0, 330.0)
     RESET_SPEED_REDUCTION = 0.0  # m/s
 
     def __init__(
         self, track: Track, vehicle: PointMass, *, num_envs: int, controller_dt: float,
-        start_speed: float, episode_seconds: float, command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
+        start_speed: float, episode_seconds: float | Sequence[float], command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
         reset_samples: Tensor | None = None, reset_speed_reduction: float = RESET_SPEED_REDUCTION,
         longitudinal_gain: float = DEFAULT_LONGITUDINAL_GAIN,
     ) -> None:
         if num_envs < 1:
             raise ValueError("num_envs must be positive.")
-        for name, value in (("controller_dt", controller_dt), ("episode_seconds", episode_seconds)):
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be finite and positive.")
+        if not math.isfinite(controller_dt) or controller_dt <= 0:
+            raise ValueError("controller_dt must be finite and positive.")
+        if isinstance(episode_seconds, Sequence):
+            if len(episode_seconds) != 2:
+                raise ValueError("episode_seconds requires a fixed duration or two bounds.")
+            minimum, maximum = episode_seconds
+        else:
+            minimum = maximum = episode_seconds
+        if not (math.isfinite(minimum) and math.isfinite(maximum) and 0 < minimum <= maximum):
+            raise ValueError("episode_seconds must have finite, positive bounds in ascending order.")
+        min_steps, max_steps = minimum / controller_dt, maximum / controller_dt
+        if max_steps >= 2**63:
+            raise ValueError("episode_seconds is too large for the controller timestep.")
         if not math.isfinite(command_smoothing) or command_smoothing < 0:
             raise ValueError("command_smoothing must be finite and nonnegative.")
         if not math.isfinite(reset_speed_reduction) or reset_speed_reduction < 0:
@@ -52,7 +64,8 @@ class RacingEnv(EnvBase):
         self.controller_dt = controller_dt
         self.command_smoothing = command_smoothing
         self.longitudinal_gain = longitudinal_gain
-        self.max_steps = math.ceil(episode_seconds / controller_dt)
+        self._episode_step_range = min_steps, max_steps
+        self.max_steps = max(1, math.ceil(max_steps))
         self.register_buffer("lap_length", length)
         self.register_buffer("force_scale", length.new_tensor((vehicle.max_fx, vehicle.max_fy)))
         braking_scale = (
@@ -89,6 +102,7 @@ class RacingEnv(EnvBase):
                 lap_completion=unbounded(), command_smoothing=unbounded(), shape=batch_size, device=length.device,
             ),
             episode_start=unbounded(), episode_steps=unbounded(dtype=torch.int64),
+            episode_step_limit=unbounded(dtype=torch.int64),
             episode_return=unbounded(),
             lap_count=unbounded(dtype=torch.int64), lap_steps=unbounded(dtype=torch.int64),
             lap_completed=Categorical(2, batch_size, dtype=torch.bool, device=length.device),
@@ -107,6 +121,14 @@ class RacingEnv(EnvBase):
         features, offset, speed = self.features(state)
         state.set("observation", features).set("track_offset", offset).set("speed_mps", speed)
         return state, offset
+
+    def _sample_episode_step_limits(self) -> Tensor:
+        minimum, maximum = self._episode_step_range
+        if minimum == maximum:
+            return torch.full(self.batch_size, self.max_steps, dtype=torch.int64, device=self.device)
+        # Draw uniformly in continuous time, then round up to the next control tick.
+        draws = torch.rand(self.batch_size, dtype=self.lap_length.dtype, device=self.device, generator=self._rng)
+        return (minimum + (maximum - minimum) * draws).ceil().to(torch.int64).clamp(1, self.max_steps)
 
     def _initial(self) -> TensorDictBase:
         if self._reset_states is None:
@@ -133,6 +155,7 @@ class RacingEnv(EnvBase):
             "reward_terms": self.observation_spec["reward_terms"].zero(),
             "episode_start": stations.clone(),
             "episode_steps": torch.zeros_like(stations, dtype=torch.int64),
+            "episode_step_limit": self._sample_episode_step_limits(),
             "episode_return": torch.zeros_like(stations),
             "lap_count": torch.zeros_like(stations, dtype=torch.int64),
             "lap_steps": torch.zeros_like(stations, dtype=torch.int64),
@@ -173,7 +196,8 @@ class RacingEnv(EnvBase):
         completed = (state["station"] - start >= (lap_count + 1) * self.lap_length) & ~off_track
         lap_steps = torch.where(tensordict["lap_completed"], 1, tensordict["lap_steps"] + 1)
         terminated = off_track
-        truncated = (steps >= self.max_steps) & ~terminated
+        step_limit = tensordict["episode_step_limit"]
+        truncated = (steps >= step_limit) & ~terminated
         progress_reward = progress / (50.0 * self.controller_dt)
         offset_penalty = 0.0 * -0.2 * offset.square()
         off_track_penalty = -20.0 * off_track.to(progress.dtype)
@@ -192,6 +216,7 @@ class RacingEnv(EnvBase):
             },
             "episode_start": start,
             "episode_steps": steps,
+            "episode_step_limit": step_limit,
             "episode_return": tensordict["episode_return"] + reward,
             "lap_count": lap_count + completed,
             "lap_steps": lap_steps,
