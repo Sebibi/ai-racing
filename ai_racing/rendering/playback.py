@@ -1,4 +1,4 @@
-"""Offscreen PyQtGraph plots and video for a recorded rollout."""
+"""Offscreen PyQtGraph plots and video for recorded rollouts."""
 
 from collections.abc import Iterable, Iterator
 import subprocess
@@ -14,10 +14,11 @@ from tqdm import tqdm
 from ai_racing.simulation.rollout import Rollout
 from ai_racing.tracks import Track
 
+from .comparison_scene import ComparisonScene, comparison_cars, comparison_report
 from .playback_scene import (
     BACKGROUND, DRIVEN, PlaybackScene, add_circuit, add_telemetry_plots, add_traction_envelope,
 )
-from .timeline import DEFAULT_CAMERA_WIDTH_M, PlaybackTimeline
+from .timeline import DEFAULT_CAMERA_WIDTH_M, PlaybackTimeline, frame_times
 
 if TYPE_CHECKING:
     from .controller_overlays import ControllerOverlay
@@ -64,6 +65,10 @@ def save_plots(
     ), ignoreBounds=True)
 
     plots[-1].setXRange(rollout.time[0], rollout.time[-1], padding=0)
+    _save_window(path, window)
+
+
+def _save_window(path: Path, window: pg.GraphicsLayoutWidget) -> None:
     window.show()
     pg.mkQApp().processEvents()
     try:
@@ -97,18 +102,51 @@ def save_video(
         acceleration_envelope=acceleration_envelope,
         overlay=overlay,
     )
+    _save_scene(path, scene, len(timeline.time), ffmpeg=ffmpeg, fps=fps)
+
+
+def save_comparison(
+    output: Path,
+    track: Track,
+    line: np.ndarray | None,
+    rollouts: dict[str, Rollout],
+    *,
+    num_laps: int,
+    acceleration_limits: tuple[float, float],
+    acceleration_envelope: np.ndarray,
+    ffmpeg: str,
+    fps: int,
+    playback_rate: float,
+    camera_width: float = DEFAULT_CAMERA_WIDTH_M,
+) -> None:
+    cars = comparison_cars(rollouts)
+    end_time = max(rollout.time[-1] for rollout in rollouts.values())
+    window = comparison_report(track, line, cars, acceleration_limits, acceleration_envelope, end_time)
+    _save_window(output / "plots.png", window)
+
+    times = frame_times(0, end_time, fps=fps, playback_rate=playback_rate)
+    scene = ComparisonScene(
+        track, line, cars, times, num_laps=num_laps, acceleration_limits=acceleration_limits,
+        acceleration_envelope=acceleration_envelope, camera_width=camera_width, playback_rate=playback_rate,
+    )
+    _save_scene(output / "rollout.mp4", scene, len(times), ffmpeg=ffmpeg, fps=fps)
+
+
+def _save_scene(
+    path: Path, scene: PlaybackScene | ComparisonScene, count: int, *, ffmpeg: str, fps: int,
+) -> None:
     scene.window.show()
     pg.mkQApp().processEvents()
     try:
         _encode_mp4(
-            path, _render_frames(scene, len(timeline.time)), ffmpeg=ffmpeg, fps=fps,
+            path, _render_frames(scene, count), ffmpeg=ffmpeg, fps=fps,
             width=scene.window.width(), height=scene.window.height(),
         )
     finally:
         scene.window.close()
 
 
-def _render_frames(scene: PlaybackScene, count: int) -> Iterator[memoryview]:
+def _render_frames(scene: PlaybackScene | ComparisonScene, count: int) -> Iterator[memoryview]:
     window = scene.window
     frame = QtGui.QImage(window.width(), window.height(), QtGui.QImage.Format.Format_RGB888)
     for index in tqdm(range(count), colour="green", desc="Rendering", unit="frame", ncols=80):

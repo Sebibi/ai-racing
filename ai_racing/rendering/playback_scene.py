@@ -50,26 +50,13 @@ def add_telemetry_plots(
     window: pg.GraphicsLayoutWidget, rollout: Rollout, *, row: int, col: int
 ) -> tuple[pg.PlotItem, ...]:
     """Build time-linked telemetry plots for reports and video."""
-    speed = window.addPlot(row=row, col=col, title="Speed")
-    acceleration = window.addPlot(row=row + 1, col=col, title="Body acceleration")
-    plots = [speed, acceleration]
+    plots = add_telemetry_axes(window, row=row, col=col, show_force=rollout.control is not None)
+    speed, acceleration, *_, error = plots
     if rollout.control is not None:
-        force = window.addPlot(row=row + len(plots), col=col, title="Tire force")
-        _plot_tire_forces(force, rollout.control, rollout.time[-1])
-        plots.append(force)
-    error = window.addPlot(row=row + len(plots), col=col, title="Cross-track error")
-    plots.append(error)
-    for plot in plots:
-        plot.showGrid(x=True, y=True, alpha=0.18)
-        plot.getAxis("left").setWidth(80)
-        plot.getAxis("left").enableAutoSIPrefix(False)
-    for plot in plots[:-1]:
-        plot.setXLink(error)
-        plot.getAxis("bottom").setStyle(showValues=False)
+        _plot_tire_forces(plots[2], rollout.control, rollout.time[-1])
     for plot in (speed, acceleration):
         plot.addLegend(offset=(8, 8), labelTextSize="8pt")
 
-    speed.setLabel("left", "Speed", units="km/h")
     actual = 3.6 * rollout.speed
     target = 3.6 * rollout.target_speeds
     speed.plot(rollout.time, actual, pen=pg.mkPen(DRIVEN, width=2.5), antialias=True, name="Actual")
@@ -83,7 +70,6 @@ def add_telemetry_plots(
         max(float(actual.max()), float(target.max()) + 2),
     )
 
-    acceleration.setLabel("left", "Acceleration", units="m/s²")
     ax, ay = rollout.acceleration.T
     for values, color, label in ((ax, _LONGITUDINAL, "ax · forward"), (ay, _LATERAL, "ay · left")):
         acceleration.plot(
@@ -93,11 +79,35 @@ def add_telemetry_plots(
     acceleration_range = max(float(np.abs(rollout.acceleration).max()), 1.0)
     acceleration.setYRange(-acceleration_range, acceleration_range)
 
-    error.setLabel("left", "Offset", units="m")
-    error.setLabel("bottom", "Simulation time", units="s")
     error.plot(rollout.time, rollout.cross_track_error, pen=pg.mkPen(_OFFSET, width=2), antialias=True)
     error_range = max(float(np.abs(rollout.cross_track_error).max()), 0.1)
     error.setYRange(-error_range, error_range)
+    return plots
+
+
+def add_telemetry_axes(
+    window: pg.GraphicsLayoutWidget, *, row: int, col: int, show_force: bool,
+) -> tuple[pg.PlotItem, ...]:
+    speed = window.addPlot(row=row, col=col, title="Speed")
+    speed.setLabel("left", "Speed", units="km/h")
+    acceleration = window.addPlot(row=row + 1, col=col, title="Body acceleration")
+    acceleration.setLabel("left", "Acceleration", units="m/s²")
+    plots = [speed, acceleration]
+    if show_force:
+        force = window.addPlot(row=row + 2, col=col, title="Tire force")
+        force.setLabel("left", "Force", units="kN")
+        plots.append(force)
+    error = window.addPlot(row=row + len(plots), col=col, title="Cross-track error")
+    error.setLabel("left", "Offset", units="m")
+    error.setLabel("bottom", "Simulation time", units="s")
+    plots.append(error)
+    for plot in plots:
+        plot.showGrid(x=True, y=True, alpha=0.18)
+        plot.getAxis("left").setWidth(80)
+        plot.getAxis("left").enableAutoSIPrefix(False)
+    for plot in plots[:-1]:
+        plot.setXLink(error)
+        plot.getAxis("bottom").setStyle(showValues=False)
     for plot in plots[1:]:
         zero = pg.InfiniteLine(angle=0, pos=0, pen=pg.mkPen("#556579"))
         zero.setZValue(-1)
@@ -107,7 +117,6 @@ def add_telemetry_plots(
 
 def _plot_tire_forces(plot: pg.PlotItem, control: ControlTrace, end_time: float) -> None:
     """Show requested and limited forces held from one control tick to the next."""
-    plot.setLabel("left", "Force", units="kN")
     plot.addLegend(offset=(8, 8), labelTextSize="8pt", colCount=2)
     times = np.append(control.time, end_time)
     requested = control.requested_force / 1000
@@ -172,7 +181,7 @@ class PlaybackScene:
         chase.hideAxis("bottom")
         chase.hideAxis("left")
         self._trail = chase.plot(pen=pg.mkPen(DRIVEN, width=2), antialias=True)
-        self._car = _car_marker()
+        self._car = car_marker()
         chase.addItem(self._car, ignoreBounds=True)
         self._view = chase.getViewBox()
         self._view.disableAutoRange()
@@ -184,7 +193,7 @@ class PlaybackScene:
         )
         views.addItem(legend, row=1, col=0, colspan=2)
         minimap = views.addPlot(row=2, col=0, title="Track overview")
-        self._map_car = _add_minimap(minimap, center, start)
+        self._map_car = add_minimap(minimap, center, start)
         if self._overlay is not None:
             self._overlay.attach(chase, minimap)
         traction = views.addPlot(row=2, col=1, title="Traction envelope")
@@ -263,7 +272,7 @@ def _add_speed_line(
         )
 
 
-def _add_minimap(
+def add_minimap(
     plot: pg.PlotItem, center: pg.PlotDataItem, start: pg.PlotDataItem
 ) -> pg.ScatterPlotItem:
     plot.setAspectLocked()
@@ -297,7 +306,7 @@ def add_traction_envelope(
     plot.setRange(xRange=(-span_x, span_x), yRange=(min_ax, max_ax), padding=0.08)
 
 
-def _car_marker() -> QtWidgets.QGraphicsPathItem:
+def car_marker(color: str = DRIVEN) -> QtWidgets.QGraphicsPathItem:
     """An illustrative car silhouette in local forward/left coordinates."""
     outline = QtGui.QPainterPath()
     outline.moveTo(2.6, 0)
@@ -308,6 +317,6 @@ def _car_marker() -> QtWidgets.QGraphicsPathItem:
     outline.closeSubpath()
     car = QtWidgets.QGraphicsPathItem(outline)
     car.setPen(pg.mkPen("w", width=1.5))
-    car.setBrush(pg.mkBrush(DRIVEN))
+    car.setBrush(pg.mkBrush(color))
     car.setZValue(5)
     return car

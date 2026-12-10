@@ -347,6 +347,30 @@ acceleration against the selected vehicle's limits.
 The script prints the output directory. Runs under `runs/play/` are
 Git-ignored. Use `--output-dir` to create a run in a specific location.
 
+### Compare controllers
+
+```sh
+uv run --locked python play_compare.py config_stanley.yaml config_ppo.yaml
+```
+
+Pass two or more playback YAML files. Each file supplies its own controller,
+checkpoint, and PPO longitudinal gain. The first config supplies the track,
+vehicle, starting speed, physics and control periods, lap count, reference, and
+render settings for every car. CLI options such as `--no-render` and
+`--playback-rate` override those shared settings. The example uses the saved
+Spielberg plan and the latest PPO checkpoint.
+
+The comparison saves `plots.png` and `rollout.mp4` with a consistent color for
+each car and synchronized telemetry. The overhead camera widens as the cars
+spread out, and the replay runs through the longest recorded rollout. Each
+car starts at its tracking reference's lap origin. Stanley tracks the selected
+reference and PPO uses centerline progress, so cross-track error is relative to
+each car's own reference. Speed errors use the target speed shown in the charts.
+
+The output directory defaults to `runs/play_compare/`. Its `metrics.json`
+summarizes all cars in config order. Each `car-NN/` directory contains the
+source and resolved config, metrics, telemetry, and control forces.
+
 ## PPO training and playback
 
 ```sh

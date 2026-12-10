@@ -12,6 +12,10 @@ if TYPE_CHECKING:
 DEFAULT_CAMERA_WIDTH_M = 140.0
 
 
+def frame_times(start: float, end: float, *, fps: int, playback_rate: float) -> NDArray:
+    return np.append(np.arange(start, end, playback_rate / fps), end)
+
+
 @dataclass(frozen=True)
 class PlaybackTimeline:
     time: NDArray
@@ -27,10 +31,13 @@ class PlaybackTimeline:
     def from_rollout(
         cls, rollout: "Rollout", *, fps: int, playback_rate: float, camera_width: float
     ) -> "PlaybackTimeline":
+        frames = frame_times(rollout.time[0], rollout.time[-1], fps=fps, playback_rate=playback_rate)
+        return cls.at_times(rollout, frames, camera_width=camera_width)
+
+    @classmethod
+    def at_times(cls, rollout: "Rollout", frames: NDArray, *, camera_width: float) -> "PlaybackTimeline":
         """Interpolate pose and speed, and hold acceleration within each interval."""
         time = rollout.time
-        frame_step = playback_rate / fps
-        frames = np.append(np.arange(time[0], time[-1], frame_step), time[-1])
         position = np.column_stack([np.interp(frames, time, axis) for axis in rollout.position.T])
         # Lead into the path while keeping the car within the close-up.
         ahead = frames + 0.5
