@@ -60,6 +60,7 @@ def _train_ppo() -> int:
         "command_smoothing": RacingEnv.DEFAULT_COMMAND_SMOOTHING, "num_envs": 64, "hidden_size": 64,
         "longitudinal_gain": DEFAULT_LONGITUDINAL_GAIN,
         "reset_speed_reduction": RacingEnv.RESET_SPEED_REDUCTION,
+        "reset_from_buffer": False,
         **training_defaults,
     }
     parser.add_argument("--track", help="Preset, bundled circuit, or track CSV.")
@@ -82,6 +83,10 @@ def _train_ppo() -> int:
     )
     parser.add_argument("--phase-plan", type=Path, help="Saved plan for phase diagnostics. Defaults to the reset plan or the track's latest plan.")
     parser.add_argument("--reset-speed-reduction", type=float, help="Speed to subtract from reference-lap starts in m/s.")
+    parser.add_argument(
+        "--reset-from-buffer", action=argparse.BooleanOptionalAction,
+        help="Reset training cars to random on-track states from the latest usable PPO rollout.",
+    )
     parser.add_argument(
         "--episode-seconds", type=float, nargs="+", metavar="SECONDS",
         help="Two bounds for a uniform timeout per episode, or one value for a fixed timeout.",
@@ -209,7 +214,7 @@ def _train_ppo() -> int:
             command_smoothing=args.command_smoothing, racing_line=racing_line, reset_samples=reset_samples,
             reset_speed_reduction=args.reset_speed_reduction, longitudinal_gain=args.longitudinal_gain,
         )
-        env = RacingEnv(track, vehicle, num_envs=args.num_envs, **env_options)
+        env = RacingEnv(track, vehicle, num_envs=args.num_envs, reset_from_buffer=args.reset_from_buffer, **env_options)
         env.set_seed(args.seed)
         evaluation_env = (
             RacingEnv(track, vehicle, num_envs=settings.eval_episodes, **env_options)

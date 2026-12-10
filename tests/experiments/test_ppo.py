@@ -190,7 +190,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     config = tmp_path / "config.yaml"
     config.write_text(
         "shared:\n  mass: 900\n  min_fx: -18000\ntrain:\n  racing_line: plan\n  reset_speed_reduction: 10\n"
-        "  hidden_size: 8\n  command_smoothing: 0.2\n"
+        "  hidden_size: 8\n  command_smoothing: 0.2\n  reset_from_buffer: true\n"
         "  lr_update_ratio: 2.5\n  min_lr: 0.0002\n  max_lr: 0.0009\n"
         "  entropy_coef: 0.03\n  clip_param: 0.15\n  max_grad_norm: 0.75\n"
         "  use_clipped_value_loss: false\n  value_loss_coef: 0.6\n"
@@ -212,10 +212,12 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         torch.testing.assert_close(state["speed_mps"], torch.full((2,), 22.0))
         torch.testing.assert_close(state["position"], env.racing_line.sample_center(state["racing_station"]))
         assert controller.longitudinal_gain == env.longitudinal_gain
+        assert env.reset_from_buffer == controller.configuration["reset_from_buffer"]
         if evaluation_env is not None:
             assert evaluation_env is not env
             assert evaluation_env.batch_size.numel() == settings.eval_episodes
             assert evaluation_env.racing_line is env.racing_line
+            assert not evaluation_env.reset_from_buffer
         minibatches = []
         normal_grid = torch.linspace(-8, 8, 1601, dtype=torch.float64)
         normal_weights = (-0.5 * normal_grid.square()).softmax(dim=0)
@@ -306,6 +308,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     assert train_settings["racing_line"] == str(plan_csv)
     assert train_settings["phase_plan"] == str(plan_csv)
     assert train_settings["reset_speed_reduction"] == 10
+    assert train_settings["reset_from_buffer"] is True
     assert train_settings["longitudinal_gain"] == 1.15
     ppo_settings = {
         "entropy_coef": 0.03, "clip_epsilon": 0.15, "clip_value": 1.2, "max_grad_norm": 0.75,
@@ -391,7 +394,8 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     for name, options, mass, overrides in (
         ("resumed", ["--resume", "--clip-epsilon", "0.25", "--no-use-clipped-value-loss"], 750,
          {"clip_epsilon": 0.25, "use_clipped_value_loss": False}),
-        ("selected", ["--checkpoint", str(legacy), "--mass", "800"], 800, {**legacy_defaults, "clip_value": 0.15}),
+        ("selected", ["--checkpoint", str(legacy), "--mass", "800", "--no-reset-from-buffer"], 800,
+         {**legacy_defaults, "clip_value": 0.15}),
     ):
         monkeypatch.setattr(sys, "argv", [
             "train.py", *options, "--updates", "1", "--learning-rate", "0.0001", "--desired-kl", "0",
@@ -403,6 +407,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
         resumed_settings = yaml.safe_load((output / "resolved_config.yaml").read_text(encoding="utf-8"))["train"]
         assert resumed_settings["checkpoint"] == str(latest if name == "resumed" else legacy)
         assert resumed_settings["mass"] == mass
+        assert resumed_settings["reset_from_buffer"] == (name == "resumed")
         continued = read_ppo_checkpoint(latest)
         assert all(torch.equal(param, initial_weights[key]) for key, param in saved["actor"].items())
         assert any(not torch.equal(param, initial_weights[key]) for key, param in continued["actor"].items())

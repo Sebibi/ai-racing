@@ -44,6 +44,7 @@ class RacingEnv(EnvBase):
         start_speed: float, episode_seconds: float | Sequence[float], command_smoothing: float = DEFAULT_COMMAND_SMOOTHING,
         reset_samples: Tensor | None = None, reset_speed_reduction: float = RESET_SPEED_REDUCTION,
         longitudinal_gain: float = DEFAULT_LONGITUDINAL_GAIN, racing_line: RacingLine | None = None,
+        reset_from_buffer: bool = False,
     ) -> None:
         if num_envs < 1:
             raise ValueError("num_envs must be positive.")
@@ -76,6 +77,7 @@ class RacingEnv(EnvBase):
         self.controller_dt = controller_dt
         self.command_smoothing = command_smoothing
         self.longitudinal_gain = longitudinal_gain
+        self.reset_from_buffer = reset_from_buffer
         self._episode_step_range = min_steps, max_steps
         self.max_steps = max(1, math.ceil(max_steps))
         self.register_buffer("lap_length", length)
@@ -106,7 +108,6 @@ class RacingEnv(EnvBase):
             position, speed, station, yaw = reset_samples.split((2, 1, 1, 1), dim=-1)
             speed = (speed - reset_speed_reduction).clamp_min(0)
             velocity = speed * torch.cat((yaw.cos(), yaw.sin()), dim=-1)
-            reset_states = torch.cat((position, velocity, station.remainder(length), yaw), dim=-1)
             if self.racing_line is not None and racing_stations is None:
                 # Saved plan rows usually match the spline knots in order, even at a crossing.
                 knots = self.racing_line.knot_stations[:len(position)]
@@ -115,8 +116,13 @@ class RacingEnv(EnvBase):
                 else:
                     hint = _reset_station_hint(self.racing_line, position)
                     racing_stations = self.racing_line.project(position, hint)
+            zeros = torch.zeros_like(position)
+            reset_fields = (position, velocity, station.remainder(length), yaw, zeros, zeros)
+            if racing_stations is not None:
+                reset_fields = (*reset_fields, racing_stations)
+            reset_states = torch.column_stack(reset_fields)
         self.register_buffer("_reset_states", reset_states)
-        self.register_buffer("_reset_racing_stations", racing_stations)
+        self.register_buffer("_rollout_reset_states", None, persistent=False)
 
         def unbounded(*shape: int, dtype: torch.dtype = length.dtype) -> Unbounded:
             return Unbounded((*batch_size, *shape), device=length.device, dtype=dtype)
@@ -163,27 +169,52 @@ class RacingEnv(EnvBase):
         draws = torch.rand(self.batch_size, dtype=self.lap_length.dtype, device=self.device, generator=self._rng)
         return (minimum + (maximum - minimum) * draws).ceil().to(torch.int64).clamp(1, self.max_steps)
 
+    @torch.no_grad()
+    def update_reset_buffer(self, next_states: TensorDictBase) -> None:
+        """Keep the latest rollout with usable on-track states for episode resets."""
+        if not self.reset_from_buffer:
+            return
+        keys = ("position", "velocity", "station", "yaw", "local_acceleration", "previous_action")
+        if self.racing_line is not None:
+            keys = (*keys, "racing_station")
+        states = next_states.select(*keys, "off_track").reshape(-1)
+        # Start a new unwrapped lap counter from each stored position when it is sampled.
+        states.set("station", states["station"].remainder(self.lap_length))
+        if self.racing_line is not None:
+            states.set("racing_station", states["racing_station"].remainder(self.racing_line.lap_length))
+        rows = torch.column_stack(tuple(states[key] for key in keys))
+        usable = ~states["off_track"] & rows.isfinite().all(dim=-1)
+        rows = rows[usable]
+        if rows.shape[0]:
+            self._rollout_reset_states = rows
+
     def _initial(self) -> TensorDictBase:
-        if self._reset_states is None:
+        reset_states = self._rollout_reset_states
+        if reset_states is None:
+            reset_states = self._reset_states
+        if reset_states is None:
             stations = torch.rand(
                 self.batch_size, device=self.device, dtype=self.lap_length.dtype, generator=self._rng,
             ) * self.lap_length
             state = self.reference.initial_state(stations)
+            state.set("previous_action", torch.zeros_like(state["position"]))
         else:
-            indices = torch.randint(
-                self._reset_states.shape[0], self.batch_size, device=self.device, generator=self._rng,
+            indices = torch.randint(reset_states.shape[0], self.batch_size, device=self.device, generator=self._rng)
+            sizes = (2, 2, 1, 1, 2, 2, 1) if self.racing_line is not None else (2, 2, 1, 1, 2, 2)
+            position, velocity, station, yaw, acceleration, previous_action, *racing_station = (
+                reset_states[indices].split(sizes, dim=-1)
             )
-            position, velocity, station, yaw = self._reset_states[indices].split((2, 2, 1, 1), dim=-1)
             state = TensorDict({
                 "position": position,
                 "station": station.squeeze(-1),
                 "yaw": yaw.squeeze(-1),
                 "velocity": velocity,
-                "local_acceleration": torch.zeros_like(position),
+                "local_acceleration": acceleration,
+                "previous_action": previous_action,
             }, batch_size=self.batch_size, device=self.device)
-            if self._reset_racing_stations is not None:
-                state.set("racing_station", self._reset_racing_stations[indices])
-        state, _ = self._observe(state.set("previous_action", torch.zeros_like(state["position"])))
+            if racing_station:
+                state.set("racing_station", racing_station[0].squeeze(-1))
+        state, _ = self._observe(state)
         stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)
         return state.update({

@@ -395,6 +395,12 @@ line, cars start at random points on the centerline at `--start-speed` and earn
 centerline progress. Track boundaries, lap timing, and episode progress metrics
 use the centerline station. Cars keep driving after each completed lap. Going off
 track incurs a penalty and ends the episode. Reaching the time limit also ends it.
+Enable `--reset-from-buffer` or set `train.reset_from_buffer: true` to restart
+training cars from random on-track states in the latest PPO rollout with usable
+states. The sampled car state includes velocity and heading, and each reset
+starts fresh episode and lap counters. The first rollout and deterministic
+evaluations use the configured centerline or racing-line starts. Each training
+run builds its own buffer, including when resuming a checkpoint.
 PPO multiplies its forward command by `--longitudinal-gain` and clips it to
 `[-1, 1]`. Fresh training defaults to a gain of 1.15. Playback and resumed
 training use the checkpoint's gain, with a fallback of 1.0 for older checkpoints.
@@ -408,8 +414,8 @@ speed, heading, track widths, lateral offset, left and right boundary points at 
 distances from 0 to 400 m, the previous normalized force command, and the latest
 applied longitudinal and lateral acceleration. The previous command is the
 pair used by smoothing after gain and clipping and before traction limiting.
-It starts at zero on reset and takes the place of the two lateral coordinates
-at 0 m, which are already represented by the track widths.
+It starts at zero for centerline and planned starts. It takes the place of the
+two lateral coordinates at 0 m, which are already represented by the track widths.
 
 Training logs reward, speed, track offset, off-track rate, lap times, throughput,
 and PPO diagnostics to Weights & Biases. Episode reward and progress are divided

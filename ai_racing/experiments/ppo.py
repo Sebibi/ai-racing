@@ -125,6 +125,7 @@ def train_ppo(
     start = perf_counter()
     try:
         for update, rollout in enumerate(collector, start=1):
+            env.update_reset_buffer(rollout["next"])
             # GAE stores the old critic predictions that anchor clipping for every epoch.
             with torch.no_grad():
                 advantage(rollout)
