@@ -1,6 +1,7 @@
 """Shared telemetry plots and the overhead playback scene."""
 
 import math
+from html import escape
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -153,6 +154,7 @@ class PlaybackScene:
         playback_rate: float,
         acceleration_envelope: np.ndarray | None = None,
         overlay: "ControllerOverlay | None" = None,
+        label: str | None = None,
     ) -> None:
         self._rollout = rollout
         self._timeline = timeline
@@ -170,9 +172,13 @@ class PlaybackScene:
         self.window.resize(1280, 720)
         self.window.ci.layout.setColumnStretchFactor(0, 3)
         self.window.ci.layout.setColumnStretchFactor(1, 2)
-        self._status = self.window.addLabel("Playback", row=0, col=0, colspan=2, size="13pt")
-        plots = add_telemetry_plots(self.window, rollout, row=1, col=1)
-        views = self.window.addLayout(row=1, col=0, rowspan=len(plots))
+        status_row = 0
+        if label:
+            self.window.addLabel(escape(label), row=0, col=0, colspan=2, color="#e0e9f4", size="13pt")
+            status_row = 1
+        self._status = self.window.addLabel("Playback", row=status_row, col=0, colspan=2, size="13pt")
+        plots = add_telemetry_plots(self.window, rollout, row=status_row + 1, col=1)
+        views = self.window.addLayout(row=status_row + 1, col=0, rowspan=len(plots))
         views.layout.setRowStretchFactor(0, 3)
         views.layout.setRowStretchFactor(2, 1)
         chase = views.addPlot(row=0, col=0, colspan=2, title=f"Overhead · {camera_width:g} m wide")

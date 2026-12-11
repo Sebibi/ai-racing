@@ -92,8 +92,9 @@ def test_deterministic_evaluation_counts_clean_laps_and_times_finishers() -> Non
 
 
 @pytest.mark.parametrize("has_track_station", [True, False])
+@pytest.mark.parametrize("explicit_checkpoint", [True, False])
 def test_ppo_playback_uses_the_optimized_line_for_plots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_track_station: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_track_station: bool, explicit_checkpoint: bool,
 ) -> None:
     track = circle(radius=10, track_width=4).to(dtype=torch.float32)
     checkpoint = tmp_path / "policy.pt"
@@ -121,9 +122,12 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
 
     plotted = []
 
-    def capture_plot(_output, _track, reference, _vehicle, controller, rollout, _args, _ffmpeg):
+    def capture_plot(_output, _args, run, rollout, _ffmpeg):
+        reference = run.plot_reference
         plotted.append(reference)
-        assert controller.longitudinal_gain == 1.0
+        run_name = tmp_path.name if explicit_checkpoint else "latest"
+        assert run.label == f"ppo ({run_name})"
+        assert run.simulation.controller.longitudinal_gain == 1.0
         assert rollout.speed[0] == pytest.approx(14)
         assert rollout.lap_length == pytest.approx(track.lap_length.item())
         assert rollout.cross_track_error[0] == pytest.approx(0)
@@ -140,10 +144,15 @@ def test_ppo_playback_uses_the_optimized_line_for_plots(
     monkeypatch.setattr(play, "_render", capture_plot)
     monkeypatch.setattr(play, "load_track", lambda _: track)
     monkeypatch.setattr(play.shutil, "which", lambda _: "ffmpeg")
-    monkeypatch.setattr(sys, "argv", [
-        "play.py", "--controller", "ppo", "--checkpoint", str(checkpoint), "--reference", "opt",
+    argv = [
+        "play.py", "--controller", "ppo", "--reference", "opt",
         "--racing-line", str(tmp_path), "--speed", "14", "--longitudinal-gain", "1.0", "--output-dir", str(output),
-    ])
+    ]
+    if explicit_checkpoint:
+        argv.extend(["--checkpoint", str(checkpoint)])
+    else:
+        monkeypatch.setattr(play, "LATEST_PPO_CHECKPOINT", checkpoint)
+    monkeypatch.setattr(sys, "argv", argv)
 
     assert play.main() == 0
 

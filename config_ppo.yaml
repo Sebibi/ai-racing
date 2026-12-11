@@ -56,7 +56,7 @@ train:
   gae_lambda: 0.95
 
   eval_interval: 100  # Run one deterministic lap every 100 updates and at the end. Use 0 to disable.
-  eval_init_speed: 18.0  # Initial speed at the centerline start/finish line in m/s.
+  eval_init_speed: 90.0  # Initial speed at the centerline start/finish line in m/s.
 
   wandb_project: ai-racing
   wandb_mode: online
@@ -66,7 +66,7 @@ play:
 
   # PPO playback measures centerline progress. Use reference: opt to plot the racing line.
   controller: ppo
-  checkpoint: null
+  checkpoint: runs/training/ppo/20261211T042007Z-ij_apvh8/policy.pt
   reference: opt
   racing_line: runs/planning/spielberg_latest
   physics_dt: 0.1

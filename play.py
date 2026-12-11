@@ -16,7 +16,7 @@ import torch
 from tensordict import TensorDictBase
 
 from ai_racing.config import parse_config_args, resolve_device, save_run_config
-from ai_racing.controllers import Controller, PPOController, StanleyController
+from ai_racing.controllers import PPOController, StanleyController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, read_ppo_checkpoint
 from ai_racing.logging import configure_logging
 from ai_racing.planning.artifacts import plan_csv_path, read_plan_speed_profile, read_plan_summary
@@ -24,7 +24,7 @@ from ai_racing.rendering.timeline import DEFAULT_CAMERA_WIDTH_M
 from ai_racing.simulation import CenterlineReference, CenterlineSimulation, PointMass
 from ai_racing.simulation.point_mass import POINT_MASS_MODELS
 from ai_racing.simulation.rollout import Rollout, record_rollout, save_rollout_csv
-from ai_racing.tracks import Track, load_racing_line
+from ai_racing.tracks import load_racing_line
 from ai_racing.tracks.catalog import TRACK_DATA, load_track, track_csv_path
 
 _ROOT = Path(__file__).resolve().parent
@@ -107,12 +107,22 @@ class PlaybackRun:
     centerline: CenterlineReference
     plot_reference: CenterlineReference
     line_file: Path | None
+    label: str
 
 
 def build_playback(args: argparse.Namespace, *, baseline: PlaybackRun | None = None) -> PlaybackRun:
     """Load a controller and use the baseline scenario when comparing controllers."""
     if args.longitudinal_gain is not None and args.controller != "ppo":
         raise ValueError("--longitudinal-gain requires --controller ppo.")
+    config_name = args.config.stem if args.config is not None else args.controller
+    checkpoint = args.checkpoint
+    if checkpoint is None:
+        run_name = "latest"
+    elif checkpoint.name in {"policy.pt", "best_controller.json"}:
+        run_name = checkpoint.parent.resolve().name or checkpoint.stem
+    else:
+        run_name = checkpoint.stem
+
     ppo_checkpoint = None
     training = {}
     if args.controller == "ppo":
@@ -178,7 +188,7 @@ def build_playback(args: argparse.Namespace, *, baseline: PlaybackRun | None = N
     simulation = CenterlineSimulation(
         vehicle, controller, reference, controller_dt=controller_dt, start_speed=args.speed,
     )
-    return PlaybackRun(simulation, centerline, plot_reference, line_file)
+    return PlaybackRun(simulation, centerline, plot_reference, line_file, f"{config_name} ({run_name})")
 
 
 def _load_stanley(checkpoint: Path | None, mass: float) -> StanleyController:
@@ -306,25 +316,14 @@ def main() -> int:
         parser.error(str(exc))
 
     rollout, _ = record_playback(output, args, run)
-    simulation = run.simulation
     if ffmpeg is not None:
-        _render(
-            output, simulation.reference.track, run.plot_reference, simulation.vehicle, simulation.controller,
-            rollout, args, ffmpeg,
-        )
+        _render(output, args, run, rollout, ffmpeg)
     print(output.resolve())
     return 0
 
 
 def _render(
-    output: Path,
-    track: Track,
-    reference: CenterlineReference,
-    vehicle: PointMass,
-    controller: Controller,
-    rollout: Rollout,
-    args: argparse.Namespace,
-    ffmpeg: str,
+    output: Path, args: argparse.Namespace, run: PlaybackRun, rollout: Rollout, ffmpeg: str,
 ) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     import pyqtgraph as pg
@@ -333,13 +332,16 @@ def _render(
     from ai_racing.rendering.playback import save_plots, save_video
 
     app = pg.mkQApp("AI Racing Playback")
+    reference = run.plot_reference
+    track = reference.track
+    vehicle = run.simulation.vehicle
     line_samples = sample_render_reference(reference)
     line_xy = line_samples["position"].numpy()
     acceleration_limits = (vehicle.max_fx / vehicle.mass, vehicle.max_fy / vehicle.mass)
     acceleration_envelope = vehicle.acceleration_envelope(torch.linspace(0, 2 * math.pi, 181)).numpy()
     save_plots(
         output / "plots.png", track, line_xy if args.reference == "opt" else None, rollout,
-        acceleration_limits=acceleration_limits, acceleration_envelope=acceleration_envelope,
+        acceleration_limits=acceleration_limits, acceleration_envelope=acceleration_envelope, label=run.label,
     )
     logger.info("Encoding %g× playback", args.playback_rate)
     save_video(
@@ -347,8 +349,8 @@ def _render(
         reference_speed=line_samples["speed"].numpy(),
         acceleration_limits=acceleration_limits,
         acceleration_envelope=acceleration_envelope,
-        overlay=make_controller_overlay(controller, rollout),
-        ffmpeg=ffmpeg, fps=args.fps, playback_rate=args.playback_rate, camera_width=args.camera_width,
+        overlay=make_controller_overlay(run.simulation.controller, rollout),
+        ffmpeg=ffmpeg, fps=args.fps, playback_rate=args.playback_rate, camera_width=args.camera_width, label=run.label,
     )
     app.quit()
 

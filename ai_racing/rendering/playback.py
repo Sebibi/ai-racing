@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Iterator
 import subprocess
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import TYPE_CHECKING
@@ -32,6 +33,7 @@ def save_plots(
     *,
     acceleration_limits: tuple[float, float],
     acceleration_envelope: np.ndarray | None = None,
+    label: str | None = None,
 ) -> None:
     window = pg.GraphicsLayoutWidget()
     window.setBackground(BACKGROUND)
@@ -45,6 +47,8 @@ def save_plots(
         lap_label = f"{len(lap_times)} laps · Best {min(lap_times):.2f} s · Last {lap_times[-1]:.2f} s"
     else:
         lap_label = f"0 completed laps · {rollout.time[-1]:.2f} s elapsed"
+    if label:
+        lap_label = f"{escape(label)} · {lap_label}"
     window.addLabel(lap_label, row=0, col=0, colspan=2, color="#e0e9f4", size="14pt")
 
     plots = add_telemetry_plots(window, rollout, row=1, col=1)
@@ -92,6 +96,7 @@ def save_video(
     camera_width: float = DEFAULT_CAMERA_WIDTH_M,
     acceleration_envelope: np.ndarray | None = None,
     overlay: "ControllerOverlay | None" = None,
+    label: str | None = None,
 ) -> None:
     timeline = PlaybackTimeline.from_rollout(
         rollout, fps=fps, playback_rate=playback_rate, camera_width=camera_width
@@ -100,7 +105,7 @@ def save_video(
         track, line, rollout, timeline, reference_speed=reference_speed,
         acceleration_limits=acceleration_limits, camera_width=camera_width, playback_rate=playback_rate,
         acceleration_envelope=acceleration_envelope,
-        overlay=overlay,
+        overlay=overlay, label=label,
     )
     _save_scene(path, scene, len(timeline.time), ffmpeg=ffmpeg, fps=fps)
 

@@ -83,7 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         directory.mkdir()
         logger.info("Car %s (%s)", label, args.controller)
         rollout, car_metrics = record_playback(directory, args, run, plotted_speed_metrics=True)
-        rollouts[label] = rollout
+        rollouts[f"{index}. {run.label}"] = rollout
         metrics.append({"label": label, "directory": directory.name, **car_metrics})
     (output / "metrics.json").write_text(
         json.dumps({"cars": metrics}, indent=2, allow_nan=False) + "\n", encoding="utf-8",
