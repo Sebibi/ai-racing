@@ -91,6 +91,7 @@ class RacingEnv(EnvBase):
         self.register_buffer("_braking_scale", braking_scale, persistent=False)
         self._control_ticks, self._physics_ticks = period_ticks(controller_dt, vehicle.dt)
         self._physics_phase = 0
+        self._recurrent_size: int | None = None
         self._rng: torch.Generator | None = None
         reset_states = None
         racing_stations = None
@@ -165,6 +166,18 @@ class RacingEnv(EnvBase):
             key: Categorical(2, (*batch_size, 1), dtype=torch.bool, device=length.device)
             for key in ("done", "terminated", "truncated")
         }, shape=batch_size, device=length.device)
+
+    def enable_recurrence(self, hidden_size: int) -> None:
+        """Carry the actor's hidden state through TorchRL's per-car reset path."""
+        if hidden_size == self._recurrent_size:
+            return
+        spec = self.observation_spec.clone()
+        spec["recurrent_state"] = Unbounded(
+            (*self.batch_size, 1, hidden_size), device=self.device, dtype=self.lap_length.dtype,
+        )
+        spec["is_init"] = Categorical(2, (*self.batch_size, 1), dtype=torch.bool, device=self.device)
+        self.observation_spec = spec
+        self._recurrent_size = hidden_size
 
     def _set_seed(self, seed: int | None) -> None:
         self._rng = None if seed is None else torch.Generator(device=self.device).manual_seed(seed)
@@ -245,6 +258,9 @@ class RacingEnv(EnvBase):
         state, _ = self._observe(state)
         stations = state["station"]
         flags = torch.zeros_like(stations, dtype=torch.bool)
+        if self._recurrent_size is not None:
+            state.set("recurrent_state", self.observation_spec["recurrent_state"].zero())
+            state.set("is_init", ~flags[..., None])
         return state.update({
             "reward_terms": self.observation_spec["reward_terms"].zero(),
             "episode_start": stations.clone(),
@@ -305,6 +321,11 @@ class RacingEnv(EnvBase):
         command_change = (command - tensordict["previous_action"]).square().sum(dim=-1)
         smoothing_penalty = -self.command_smoothing * command_change * (steps > 1)
         reward = progress_reward + offset_penalty + off_track_penalty + lap_bonus + smoothing_penalty
+        if self._recurrent_size is not None:
+            # TorchRL policies supply the updated memory under "next".
+            hidden = tensordict.get(("next", "recurrent_state"), tensordict["recurrent_state"])
+            state.set("recurrent_state", hidden)
+            state.set("is_init", torch.zeros_like(tensordict["is_init"]))
         return state.update({
             "reward": reward[..., None],
             "reward_terms": {

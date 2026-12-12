@@ -16,8 +16,9 @@ import torch
 from tensordict import TensorDictBase
 
 from ai_racing.config import parse_config_args, resolve_device, save_run_config
-from ai_racing.controllers import PPOController, StanleyController
+from ai_racing.controllers import PPO_CONTROLLERS, StanleyController
 from ai_racing.controllers.ppo import LATEST_PPO_CHECKPOINT, read_ppo_checkpoint
+from ai_racing.controllers.ppo_rnn import LATEST_PPO_RNN_CHECKPOINT
 from ai_racing.logging import configure_logging
 from ai_racing.planning.artifacts import plan_csv_path, read_plan_speed_profile, read_plan_summary
 from ai_racing.rendering.timeline import DEFAULT_CAMERA_WIDTH_M
@@ -67,7 +68,7 @@ def add_play_options(parser: argparse.ArgumentParser, *, include_controller: boo
     )
     parser.add_argument("--output-dir", type=Path, help="New output directory.")
     if include_controller:
-        parser.add_argument("--controller", choices=["stanley", "ppo"], default="stanley")
+        parser.add_argument("--controller", choices=("stanley", *PPO_CONTROLLERS), default="stanley")
         parser.add_argument(
             "--longitudinal-gain", type=float,
             help="Override the checkpoint's PPO throttle and brake gain before clipping.",
@@ -112,8 +113,9 @@ class PlaybackRun:
 
 def build_playback(args: argparse.Namespace, *, baseline: PlaybackRun | None = None) -> PlaybackRun:
     """Load a controller and use the baseline scenario when comparing controllers."""
-    if args.longitudinal_gain is not None and args.controller != "ppo":
-        raise ValueError("--longitudinal-gain requires --controller ppo.")
+    controller_type = PPO_CONTROLLERS.get(args.controller)
+    if args.longitudinal_gain is not None and controller_type is None:
+        raise ValueError("--longitudinal-gain requires --controller ppo or ppo_rnn.")
     config_name = args.config.stem if args.config is not None else args.controller
     checkpoint = args.checkpoint
     if checkpoint is None:
@@ -125,12 +127,15 @@ def build_playback(args: argparse.Namespace, *, baseline: PlaybackRun | None = N
 
     ppo_checkpoint = None
     training = {}
-    if args.controller == "ppo":
+    if controller_type is not None:
         if args.checkpoint is None:
-            args.checkpoint = LATEST_PPO_CHECKPOINT
+            args.checkpoint = LATEST_PPO_RNN_CHECKPOINT if args.controller == "ppo_rnn" else LATEST_PPO_CHECKPOINT
             if not args.checkpoint.is_file():
-                raise ValueError("No latest PPO checkpoint. Run train.py or supply --checkpoint PATH.")
-        ppo_checkpoint = read_ppo_checkpoint(args.checkpoint)
+                raise ValueError(
+                    f"No latest {args.controller} checkpoint. Run train.py --controller {args.controller} "
+                    "or supply --checkpoint PATH."
+                )
+        ppo_checkpoint = read_ppo_checkpoint(args.checkpoint, architecture=controller_type.architecture)
         training = ppo_checkpoint["configuration"]
         if args.longitudinal_gain is None:
             args.longitudinal_gain = training.get("longitudinal_gain", 1.0)
@@ -175,7 +180,7 @@ def build_playback(args: argparse.Namespace, *, baseline: PlaybackRun | None = N
         controller = _load_stanley(args.checkpoint, vehicle.mass) if ppo_checkpoint is None else None
 
     if controller is None:
-        controller = PPOController(
+        controller = controller_type(
             track, vehicle.max_fx, vehicle.max_fy, min_fx=vehicle.min_fx, hidden_size=ppo_checkpoint["hidden_size"],
         )
         controller.restore(

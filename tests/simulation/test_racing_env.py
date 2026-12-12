@@ -248,8 +248,10 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
         circle(), vehicle, num_envs=2, controller_dt=0.1, start_speed=18, episode_seconds=1,
         command_smoothing=0.2,
     )
+    action_start = 6 + 2 * env.features.lookahead.numel()
+    action_slice = slice(action_start, action_start + 2)
     state = env.reset()
-    torch.testing.assert_close(state["observation"][..., 46:48], torch.zeros_like(state["velocity"]))
+    torch.testing.assert_close(state["observation"][..., action_slice], torch.zeros_like(state["velocity"]))
     action = state["position"].new_tensor([[0.9, 0.0], [-0.9, 0.25]])
     transition = env.step(state.set("action", action))
     state = transition["next"]
@@ -257,7 +259,7 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
     command = action.new_tensor([[1.0, 0.0], [-1.0, 0.25]])
     torch.testing.assert_close(transition["action"], action.new_tensor([[0.9, 0.0], [-0.9, 0.25]]))
     torch.testing.assert_close(state["previous_action"], command)
-    torch.testing.assert_close(state["observation"][..., 46:48], command)
+    torch.testing.assert_close(state["observation"][..., action_slice], command)
     acceleration = vehicle.limit_force(command * env.force_scale) / vehicle.mass
     torch.testing.assert_close(state["local_acceleration"], acceleration)
     torch.testing.assert_close(state[penalty_key], action.new_zeros(2))
@@ -272,7 +274,7 @@ def test_command_smoothing_uses_clipped_commands_and_clears_on_reset() -> None:
     torch.testing.assert_close(transition["next", *penalty_key], action.new_tensor([-0.85, 0.0]))
     remaining_commands = action.new_tensor([[0.0, 0.0], [-1.0, 0.25]])
     torch.testing.assert_close(state["previous_action"], remaining_commands)
-    torch.testing.assert_close(state["observation"][..., 46:48], remaining_commands)
+    torch.testing.assert_close(state["observation"][..., action_slice], remaining_commands)
 
     state = env.step(state.set("action", -action))["next"]
     torch.testing.assert_close(state[penalty_key], action.new_tensor([0.0, -0.85]))

@@ -13,8 +13,9 @@ from pathlib import Path
 import torch
 
 from ai_racing.config import parse_config_args, resolve_device, save_run_config
-from ai_racing.controllers import PPOController
+from ai_racing.controllers import PPO_CONTROLLERS, PPORNNController
 from ai_racing.controllers.ppo import DEFAULT_LONGITUDINAL_GAIN, LATEST_PPO_CHECKPOINT, PPO_RUNS, read_ppo_checkpoint
+from ai_racing.controllers.ppo_rnn import LATEST_PPO_RNN_CHECKPOINT, PPO_RNN_RUNS
 from ai_racing.experiments.ppo import PPOTraining, train_ppo
 from ai_racing.logging import configure_logging
 from ai_racing.planning.artifacts import PLAN_CSV, plan_csv_path, read_plan_reset_samples, read_plan_summary
@@ -36,7 +37,7 @@ class _SharedClipParam(argparse.Action):
 
 def main() -> int:
     selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    selector.add_argument("--controller", choices=("ppo", "stanley"))
+    selector.add_argument("--controller", choices=(*PPO_CONTROLLERS, "stanley"))
     selection, remaining = selector.parse_known_args()
     if selection.controller == "stanley":
         from tune_stanley import main as tune_stanley
@@ -64,9 +65,9 @@ def _train_ppo() -> int:
         **training_defaults,
     }
     parser.add_argument("--track", help="Preset, bundled circuit, or track CSV.")
-    parser.add_argument("--controller", choices=["ppo"], default="ppo")
+    parser.add_argument("--controller", choices=PPO_CONTROLLERS, default="ppo")
     parser.add_argument("--resume", action=argparse.BooleanOptionalAction, default=False,
-                        help="Continue training from the latest PPO checkpoint.")
+                        help="Continue training from the selected controller's latest checkpoint.")
     parser.add_argument("--checkpoint", type=Path, help="Continue training from this PPO checkpoint.")
     parser.add_argument("--vehicle", choices=POINT_MASS_MODELS)
     parser.add_argument("--mass", type=float, help="Vehicle mass in kg.")
@@ -119,7 +120,10 @@ def _train_ppo() -> int:
     parser.add_argument("--hidden-size", type=int, help="Width of the actor and critic hidden layers.")
     parser.add_argument("--updates", type=int, help="Number of additional rollout and update cycles (default: 200).")
     parser.add_argument("--rollout-steps", type=int, help="Control steps per car collected before each PPO update.")
-    parser.add_argument("--num-mini-batches", type=int, help="Number of minibatches per PPO epoch.")
+    parser.add_argument(
+        "--num-mini-batches", type=int,
+        help="Number of minibatches per PPO epoch. Recurrent minibatches contain whole per-car sequences.",
+    )
     parser.add_argument("--ppo-epochs", type=int, help="Passes over each rollout.")
     parser.add_argument("--learning-rate", type=float, help="Initial PPO learning rate.")
     parser.add_argument("--desired-kl", type=float, help="Target PPO KL divergence. Use 0 for a fixed learning rate.")
@@ -147,16 +151,24 @@ def _train_ppo() -> int:
     parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"],
                         default=os.environ.get("WANDB_MODE", "offline"))
     parser.add_argument(
-        "--output-dir", type=Path, help="New run directory. Defaults to a run under runs/training/ppo.",
+        "--output-dir", type=Path, help="New run directory. Defaults to runs/training/<controller>/<run>.",
     )
     args = parse_config_args(parser, "train")
     # Accept the former evaluation count in existing command lines and YAML files.
     vars(args).pop("eval_episodes", None)
 
     configure_logging()
+    controller_type = PPO_CONTROLLERS[args.controller]
+    recurrent = controller_type is PPORNNController
+    runs_dir, latest_checkpoint = (
+        (PPO_RNN_RUNS, LATEST_PPO_RNN_CHECKPOINT) if recurrent else (PPO_RUNS, LATEST_PPO_CHECKPOINT)
+    )
     try:
-        resume_path = args.checkpoint or (LATEST_PPO_CHECKPOINT if args.resume else None)
-        saved = read_ppo_checkpoint(resume_path.expanduser()) if resume_path is not None else None
+        resume_path = args.checkpoint or (latest_checkpoint if args.resume else None)
+        saved = (
+            read_ppo_checkpoint(resume_path.expanduser(), architecture=controller_type.architecture)
+            if resume_path is not None else None
+        )
         saved_settings = {"longitudinal_gain": 1.0, **saved["configuration"]} if saved is not None else {}
         resume_state = None
         if saved is not None:
@@ -210,7 +222,7 @@ def _train_ppo() -> int:
         for name in ("num_envs", "hidden_size", "cpu_threads"):
             if getattr(args, name) < 1:
                 raise ValueError(f"{name} must be positive.")
-        frames_per_batch = settings.frames_per_batch(args.num_envs)
+        frames_per_batch = settings.frames_per_batch(args.num_envs, recurrent=recurrent)
         device = resolve_device(args.device)
         args.device = str(device)
         if device.type == "cpu":
@@ -274,17 +286,17 @@ def _train_ppo() -> int:
             "frames_per_batch": frames_per_batch,
             "total_frames": frames_per_batch * settings.updates + (resume_state["frames"] if resume_state else 0),
         }
-        controller = PPOController(
+        controller = controller_type(
             track, vehicle.max_fx, vehicle.max_fy, min_fx=vehicle.min_fx,
             hidden_size=args.hidden_size, configuration=configuration,
         )
         if saved is not None:
             controller.restore(saved, configuration=configuration)
-            logger.info("Resuming PPO from %s", resume_path)
+            logger.info("Resuming %s from %s", args.controller, resume_path)
         if args.output_dir is None:
-            PPO_RUNS.mkdir(parents=True, exist_ok=True)
+            runs_dir.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            output = Path(tempfile.mkdtemp(prefix=f"{stamp}-", dir=PPO_RUNS))
+            output = Path(tempfile.mkdtemp(prefix=f"{stamp}-", dir=runs_dir))
         else:
             output = args.output_dir
             output.mkdir(parents=True)
@@ -293,7 +305,7 @@ def _train_ppo() -> int:
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
 
-    logger.info("Training PPO on %s with %d %s vehicles", env.device, args.num_envs, args.vehicle)
+    logger.info("Training %s on %s with %d %s vehicles", args.controller, env.device, args.num_envs, args.vehicle)
     import wandb
     from dotenv import dotenv_values
 
@@ -312,12 +324,12 @@ def _train_ppo() -> int:
         )
     checkpoint = output / "policy.pt"
     controller.save(checkpoint, training=training)
-    LATEST_PPO_CHECKPOINT.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=LATEST_PPO_CHECKPOINT.parent) as directory:
-        latest = Path(directory) / LATEST_PPO_CHECKPOINT.name
+    latest_checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=latest_checkpoint.parent) as directory:
+        latest = Path(directory) / latest_checkpoint.name
         shutil.copyfile(checkpoint, latest)
-        latest.replace(LATEST_PPO_CHECKPOINT)
-    logger.info("Updated the PPO playback checkpoint at %s", LATEST_PPO_CHECKPOINT)
+        latest.replace(latest_checkpoint)
+    logger.info("Updated the %s playback checkpoint at %s", args.controller, latest_checkpoint)
     print(checkpoint.resolve())
     return 0
 

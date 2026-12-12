@@ -66,7 +66,7 @@ play:
 
   # PPO playback measures centerline progress. Use reference: opt to plot the racing line.
   controller: ppo
-  checkpoint: runs/training/ppo/20261211T042007Z-ij_apvh8/policy.pt
+  checkpoint: null # runs/training/ppo/20261211T170144Z-0rsdzuka/policy.pt
   reference: opt
   racing_line: runs/planning/spielberg_latest
   physics_dt: 0.1

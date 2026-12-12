@@ -378,9 +378,23 @@ uv run --locked python train.py --track spielberg --controller ppo --vehicle poi
 uv run --locked python play.py --controller ppo --num-laps 1
 ```
 
+Use `config_ppo_rnn.yaml` to train and play the GRU actor with the same PPO
+objective and MLP critic.
+
+```sh
+uv run --locked python train.py --config config_ppo_rnn.yaml
+uv run --locked python play.py --config config_ppo_rnn.yaml
+```
+
+Recurrent training keeps each car's `rollout_steps` consecutive observations
+together and divides the cars among minibatches. Hidden state carries across
+rollouts and laps and resets when a car starts a new episode. Use
+`train.py --config config_ppo_rnn.yaml --resume` to continue from
+`runs/training/ppo_rnn/latest.pt`.
+
 Each update collects `--num-envs × --rollout-steps` transitions in one PyTorch
-batch. `--num-mini-batches` sets how many groups PPO uses per epoch, with
-group sizes differing by at most one transition. The vehicles and PPO
+batch. For the MLP policy, `--num-mini-batches` sets how many groups PPO uses
+per epoch, with group sizes differing by at most one transition. The vehicles and PPO
 networks share the device selected by `--device`.
 Use `--device cuda` with a CUDA-enabled PyTorch build. `--physics-dt` and
 `--controller-dt` set the integration and policy rates independently.

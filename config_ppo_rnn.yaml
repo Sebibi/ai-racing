@@ -1,0 +1,56 @@
+shared:
+  track: spielberg
+  vehicle: point_mass
+  mass: 800.0
+  max_fx: 12000.0
+  min_fx: -30000.0
+  max_fy: 24000.0
+
+train:
+  controller: ppo_rnn
+  device: auto
+  num_envs: 512
+  hidden_size: 64
+  physics_dt: 0.1
+  controller_dt: 0.1
+  start_speed: 18.0
+  reset_from_buffer: true
+  longitudinal_gain: 1.0
+  command_smoothing: 0.01
+
+  updates: 2000
+  episode_seconds: [120.0, 300.0]
+  rollout_steps: 24  # Consecutive control ticks per car in each sequence.
+  num_mini_batches: 4  # Divide the cars among minibatches each epoch.
+  ppo_epochs: 5
+  learning_rate: 1.0e-3
+  desired_kl: 0.01
+  lr_update_ratio: 1.1
+  min_lr: 1.0e-5
+  max_lr: 1.0e-3
+  entropy_coef: 0.01
+  clip_epsilon: 0.2
+  clip_value: 0.2
+  use_clipped_value_loss: true
+  value_loss_coef: 1.0
+  max_grad_norm: 1.0
+  gamma: 0.99
+  gae_lambda: 0.95
+
+  eval_interval: 100
+  eval_init_speed: 90.0
+  wandb_project: ai-racing
+  wandb_mode: offline
+  cpu_threads: 4
+
+play:
+  controller: ppo_rnn
+  checkpoint: null  # Use runs/training/ppo_rnn/latest.pt.
+  reference: centerline
+  num_laps: 1
+  speed: 90.0
+  device: auto
+  render: true
+  fps: 10
+  playback_rate: 2.0
+  camera_width: 240.0

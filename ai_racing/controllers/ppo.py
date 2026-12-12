@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 import numpy as np
 from tensordict import TensorDict, TensorDictBase
-from tensordict.nn import TensorDictModule
+from tensordict.nn import TensorDictModule, TensorDictModuleBase
 from torch import Tensor, nn
 from torch.distributions import Independent, Normal, TransformedDistribution
 from torchrl.modules import NormalParamExtractor, ProbabilisticActor
@@ -26,7 +26,7 @@ DEFAULT_LONGITUDINAL_GAIN = 1.15
 # _LOOKAHEAD_METERS = (2.0, 5.0, 10.0, 15.0, 25.0, 50.0, 100.0, 200.0, 400.0)
 _LOOKAHEAD_METERS = powerspace(0.0, 625.0, 26, exponent=2.0)
 PPO_FEATURES = 8 + 4 * len(_LOOKAHEAD_METERS)
-_PPO_CHECKPOINT_VERSION = 4
+_PPO_CHECKPOINT_VERSIONS = {"mlp": 4, "gru": 5}
 
 
 def validate_longitudinal_gain(gain: float) -> None:
@@ -119,7 +119,7 @@ def ppo_mlp(hidden_size: int, output_size: int) -> nn.Sequential:
     )
 
 
-def read_ppo_checkpoint(path: Path) -> dict:
+def read_ppo_checkpoint(path: Path, *, architecture: str | None = None) -> dict:
     try:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     except (pickle.UnpicklingError, EOFError) as exc:
@@ -132,18 +132,35 @@ def read_ppo_checkpoint(path: Path) -> dict:
         raise ValueError(f"PPO checkpoint at {path} predates previous-command observations. Train a fresh policy.")
     if (
         not isinstance(checkpoint, dict)
-        or checkpoint.get("version") != _PPO_CHECKPOINT_VERSION
         or type(checkpoint.get("hidden_size")) is not int
         or checkpoint["hidden_size"] <= 0
         or not isinstance(checkpoint.get("actor"), dict)
         or not isinstance(checkpoint.get("configuration"), dict)
     ):
         raise ValueError(f"Invalid PPO checkpoint at {path}.")
+    saved_architecture = checkpoint.get("architecture", "mlp")
+    if not isinstance(saved_architecture, str) or (
+        saved_architecture, checkpoint.get("version")
+    ) not in _PPO_CHECKPOINT_VERSIONS.items():
+        raise ValueError(f"Invalid PPO checkpoint at {path}.")
+    if architecture is not None and saved_architecture != architecture:
+        raise ValueError(f"PPO checkpoint at {path} uses architecture {saved_architecture!r}, expected {architecture!r}.")
     return checkpoint
+
+
+def _action_parameters(network: nn.Module, output: nn.Linear, in_key: str) -> TensorDictModule:
+    nn.init.orthogonal_(output.weight, gain=0.01)
+    nn.init.zeros_(output.bias)
+    return TensorDictModule(
+        nn.Sequential(network, NormalParamExtractor(scale_mapping="biased_softplus_0.5")),
+        in_keys=[in_key], out_keys=["loc", "scale"],
+    )
 
 
 class PPOController(Controller):
     """A bounded stochastic PPO actor with deterministic playback actions."""
+
+    architecture = "mlp"
 
     def __init__(
         self, track: Track, max_fx: float, max_fy: float, *, min_fx: float | None = None, hidden_size: int = 64,
@@ -164,19 +181,19 @@ class PPOController(Controller):
         return self.configuration.get("longitudinal_gain", 1.0)
 
     def _make_actor(self, hidden_size: int) -> ProbabilisticActor:
-        network = ppo_mlp(hidden_size, 4)
-        nn.init.orthogonal_(network[-1].weight, gain=0.01)
-        nn.init.zeros_(network[-1].bias)
-        parameters = nn.Sequential(network, NormalParamExtractor(scale_mapping="biased_softplus_0.5"))
         return ProbabilisticActor(
-            TensorDictModule(
-                parameters.to(self.force_scale),
-                in_keys=["observation"], out_keys=["loc", "scale"],
-            ),
+            self._actor_parameters(hidden_size).to(self.force_scale),
             in_keys=["loc", "scale"],
             distribution_class=_TanhNormal,
             return_log_prob=True,
         )
+
+    def _actor_parameters(self, hidden_size: int) -> TensorDictModuleBase:
+        network = ppo_mlp(hidden_size, 4)
+        return _action_parameters(network, network[-1], "observation")
+
+    def _deterministic_action(self, inputs: TensorDictBase) -> Tensor:
+        return self.actor.get_dist(inputs).deterministic_sample
 
     @torch.no_grad()
     def step(self, observation: TensorDictBase) -> Tensor:
@@ -187,13 +204,14 @@ class PPOController(Controller):
         )
         features, _, _ = self.features(observation, previous_action=previous_action)
         inputs = TensorDict({"observation": features}, observation.batch_size, device=features.device)
-        action = self.actor.get_dist(inputs).deterministic_sample
+        action = self._deterministic_action(inputs)
         command = map_ppo_action(action, self.longitudinal_gain)
         return command * ppo_force_scale(command, self.force_scale, self._braking_scale)
 
     def save(self, path: Path, *, training: dict | None = None) -> None:
         checkpoint = {
-            "version": _PPO_CHECKPOINT_VERSION,
+            "version": _PPO_CHECKPOINT_VERSIONS[self.architecture],
+            "architecture": self.architecture,
             "hidden_size": self.hidden_size,
             "actor": self.actor.state_dict(),
             "configuration": self.configuration,
@@ -203,7 +221,9 @@ class PPOController(Controller):
         torch.save(checkpoint, path)
 
     def restore(self, checkpoint: dict, *, configuration: dict | None = None) -> None:
-        if checkpoint.get("version") != _PPO_CHECKPOINT_VERSION:
+        if checkpoint.get("architecture", "mlp") != self.architecture:
+            raise ValueError(f"Expected a PPO checkpoint with architecture {self.architecture!r}.")
+        if checkpoint.get("version") != _PPO_CHECKPOINT_VERSIONS[self.architecture]:
             raise ValueError("Incompatible PPO checkpoint version. Train a fresh policy for the current observations.")
         configuration = checkpoint["configuration"] if configuration is None else configuration
         validate_longitudinal_gain(configuration.get("longitudinal_gain", 1.0))
@@ -213,6 +233,7 @@ class PPOController(Controller):
             self.hidden_size = hidden_size
         self.actor.load_state_dict(checkpoint["actor"])
         self.configuration = dict(configuration)
+        self.reset()
 
     def load(self, path: Path) -> None:
-        self.restore(read_ppo_checkpoint(path))
+        self.restore(read_ppo_checkpoint(path, architecture=self.architecture))

@@ -10,12 +10,13 @@ from numpy.polynomial.hermite import hermgauss
 from tensordict import TensorDictBase
 from torch.distributions import Independent, Normal, kl_divergence
 from torchrl.collectors import Collector
-from torchrl.modules import ProbabilisticActor, ValueOperator
+from torchrl.modules import ProbabilisticActor, ValueOperator, set_recurrent_mode
 from torchrl.modules.distributions.continuous import SafeTanhTransform
 from torchrl.objectives import ClipPPOLoss
 from torchrl.objectives.value import GAE
 
-from ai_racing.controllers.ppo import PPOController, ppo_mlp
+from ai_racing.controllers import PPOController, PPORNNController
+from ai_racing.controllers.ppo import ppo_mlp
 from ai_racing.planning.track_phases import PHASE_NAMES, TrackPhases
 from ai_racing.simulation.racing_env import RacingEnv
 
@@ -46,7 +47,7 @@ class PPOTraining:
     eval_interval: int = 100
     eval_init_speed: float = 18.0
 
-    def frames_per_batch(self, num_envs: int) -> int:
+    def frames_per_batch(self, num_envs: int, *, recurrent: bool = False) -> int:
         for name in ("updates", "rollout_steps", "num_mini_batches", "ppo_epochs"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be positive.")
@@ -59,6 +60,8 @@ class PPOTraining:
             raise ValueError("A rollout must contain at least two frames.")
         if self.num_mini_batches > frames:
             raise ValueError("num_mini_batches cannot exceed the number of frames per rollout.")
+        if recurrent and self.num_mini_batches > num_envs:
+            raise ValueError("num_mini_batches cannot exceed num_envs for ppo_rnn.")
         if not math.isfinite(self.learning_rate) or self.learning_rate <= 0:
             raise ValueError("learning_rate must be finite and positive.")
         if not math.isfinite(self.desired_kl) or self.desired_kl < 0:
@@ -93,7 +96,12 @@ def train_ppo(
     *, resume: dict | None = None, evaluation_env: RacingEnv | None = None,
     track_phases: TrackPhases | None = None,
 ) -> dict:
-    frames_per_batch = settings.frames_per_batch(env.batch_size.numel())
+    recurrent = isinstance(controller, PPORNNController)
+    frames_per_batch = settings.frames_per_batch(env.batch_size.numel(), recurrent=recurrent)
+    if recurrent:
+        env.enable_recurrence(controller.hidden_size)
+        if evaluation_env is not None:
+            evaluation_env.enable_recurrence(controller.hidden_size)
     # Scale the Gauss-Hermite rule to integrate expectations under a standard normal.
     nodes, weights = hermgauss(32)
     normal_nodes = env.force_scale.new_tensor(nodes * math.sqrt(2))
@@ -103,7 +111,8 @@ def train_ppo(
         phase_ids = torch.as_tensor(track_phases.phase_ids, device=env.device)
         braking = torch.as_tensor(track_phases.braking, device=env.device)
         phase_membership = torch.column_stack((torch.nn.functional.one_hot(phase_ids, len(PHASE_NAMES)).bool(), braking))
-    actor = controller.actor.eval()
+    # cuDNN needs training-mode GRU forwards to support backward during optimization.
+    actor = controller.actor.train(recurrent)
     critic = ValueOperator(ppo_mlp(controller.hidden_size, 1).to(env.force_scale), in_keys=["observation"]).eval()
     advantage = GAE(gamma=settings.gamma, lmbda=settings.gae_lambda, value_network=critic).to(env.device)
     loss_module = ClipPPOLoss(
@@ -133,22 +142,23 @@ def train_ppo(
                 advantage(rollout)
                 values = rollout["advantage"]
                 rollout["advantage"] = (values - values.mean()) / values.std(unbiased=False).clamp_min(1e-6)
-            batch = rollout.reshape(-1)
+            training_batch = rollout if recurrent else rollout.reshape(-1)
             diagnostics = []
             for _ in range(settings.ppo_epochs):
-                order = torch.randperm(batch.numel(), device=env.device)
+                order = torch.randperm(training_batch.shape[0], device=env.device)
                 for indices in order.tensor_split(settings.num_mini_batches):
-                    minibatch = batch[indices]
-                    loss = loss_module(minibatch)
-                    if settings.desired_kl > 0:
-                        with torch.no_grad():
-                            kl = _policy_kl(actor, minibatch)
+                    minibatch = training_batch[indices]
+                    with set_recurrent_mode(recurrent):
+                        loss = loss_module(minibatch)
+                        if settings.desired_kl > 0:
+                            with torch.no_grad():
+                                kl = _policy_kl(actor, minibatch)
                             group = optimizer.param_groups[0]
                             group["lr"] = _adapt_learning_rate(
                                 group["lr"], kl.item(), settings.desired_kl,
                                 lr_update_ratio=settings.lr_update_ratio, min_lr=settings.min_lr, max_lr=settings.max_lr,
                             )
-                        loss.set("kl", kl)
+                            loss.set("kl", kl)
                     total = loss["loss_objective"] + settings.value_loss_coef * loss["loss_critic"]
                     if settings.entropy_coef > 0:
                         total = total + loss["loss_entropy"]
@@ -164,6 +174,7 @@ def train_ppo(
                     }))
             collector.update_policy_weights_()
 
+            batch = rollout.reshape(-1)
             frames += batch.numel()
             tensors = _rollout_metrics(rollout["next"], env.controller_dt)
             # The rollout stores the Gaussian scale before tanh squashes the actions.
@@ -190,9 +201,11 @@ def train_ppo(
                 ),
             })
             losses = torch.stack(diagnostics).mean(0)
+            # TorchRL reports ESS across cars separately at each sequence step.
+            tensors["ppo/ESS"] = losses["ESS"].mean()
             tensors.update({f"ppo/{key}": losses[key] for key in (
                 "loss_objective", "loss_critic", "entropy", "clip_fraction", "value_clip_fraction", "kl", "kl_approx",
-                "ESS", "gradient_norm", "actor_gradient_norm", "critic_gradient_norm",
+                "gradient_norm", "actor_gradient_norm", "critic_gradient_norm",
             ) if key in losses})
             metrics = dict(zip(tensors, torch.stack(list(tensors.values())).cpu().tolist(), strict=True))
             metrics["ppo/learning_rate"] = optimizer.param_groups[0]["lr"]
@@ -268,7 +281,7 @@ def _evaluate_policy(actor: ProbabilisticActor, env: RacingEnv) -> dict[str, flo
     lap_steps = torch.zeros_like(state["episode_steps"])
     # Check for completion once per block to avoid a device synchronization at every step.
     for step in range(1, env.max_steps + 1):
-        action = actor.get_dist(state.select("observation")).deterministic_sample
+        action = actor.get_dist(state).deterministic_sample
         state = env.step(state.set("action", action))["next"]
         lap_steps = torch.where(~finished & state["lap_completed"], step, lap_steps)
         finished = finished | state["lap_completed"] | state["done"].squeeze(-1)
@@ -285,7 +298,7 @@ def _evaluate_policy(actor: ProbabilisticActor, env: RacingEnv) -> dict[str, flo
 def _policy_kl(actor: ProbabilisticActor, minibatch: TensorDictBase) -> torch.Tensor:
     # Both policies use the same tanh transform, so compare their base Gaussians.
     previous = Independent(Normal(minibatch["loc"], minibatch["scale"], validate_args=False), 1)
-    current = actor.get_dist(minibatch.select("observation")).base_dist
+    current = actor.get_dist(minibatch.select(*actor.in_keys)).base_dist
     return kl_divergence(previous, current).mean()
 
 

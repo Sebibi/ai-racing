@@ -1,0 +1,84 @@
+shared:
+  track: spielberg
+  vehicle: point_mass
+  mass: 800.0
+  max_fx: 12000.0
+  min_fx: -30000.0  # Negative braking limit in N. Null defaults to the saved value or -max_fx.
+  max_fy: 24000.0
+
+plan:
+  mesh_step: 6.0
+  braking_lead_percent: 20.0  # Lead-in scaled to each planned braking zone's length.
+  max_braking_lead_m: 50.0
+  margin: 0.5
+  max_speed: null
+  control_smoothing: 0.05
+  max_iterations: null
+  output_dir: null
+  view: true
+
+train:
+  controller: ppo
+  device: auto  # Use auto to select CUDA when available.
+  num_envs: 4096
+  physics_dt: 0.1
+  controller_dt: 0.1
+  start_speed: 18.0
+  racing_line: null  # Shorthand for using one plan for both options below.
+  reset_racing_line: null  # Saved plan or CSV for episode starts.
+  progress_racing_line: null  # Saved plan or CSV for progress reward.
+  phase_plan: null  # Defaults to the reset plan, progress plan, or latest plan for the track.
+  reset_speed_reduction: null  # Set to 10.0 for starts 10 m/s slower than the plan.
+  reset_from_buffer: false  # Mix on-track states from the latest PPO rollout with configured starts.
+
+  longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
+  command_smoothing: 0.01
+
+  updates: 2000
+  episode_seconds: [120.0, 300.0]  # Sample a new timeout for each car at reset.
+  rollout_steps: 24
+
+  num_mini_batches: 4
+  ppo_epochs: 5
+  learning_rate: 1.0e-3
+  desired_kl: 0.01
+  lr_update_ratio: 1.1  # Multiplier or divisor for KL-based learning-rate updates.
+  min_lr: 1.0e-5
+  max_lr: 1.0e-3
+  entropy_coef: 0.01
+  clip_epsilon: 0.2  # Actor probability ratios.
+  clip_value: 0.2  # Critic value predictions.
+  use_clipped_value_loss: true
+  value_loss_coef: 1.0
+  max_grad_norm: 1.0
+
+  gamma: 0.99
+  gae_lambda: 0.95
+
+  eval_interval: 100  # Run deterministic lap checks every 100 updates and at the end. Use 0 to disable.
+  eval_episodes: 16
+
+  wandb_project: ai-racing
+  wandb_mode: online
+  cpu_threads: 4
+
+play:
+
+  # PPO playback measures centerline progress. Use reference: opt to plot the racing line.
+  controller: ppo
+  checkpoint: runs/training/ppo/20261211T170223Z-4sr74iem/policy.pt
+  reference: opt
+  racing_line: runs/planning/spielberg_latest
+  physics_dt: 0.1
+  controller_dt: 0.1
+
+  num_laps: 1
+  speed: 90
+  device: auto  # Use auto to select CUDA when available.
+  render: true
+  fps: 10
+  playback_rate: 2.0
+  camera_width: 240.0
+  output_dir: null
+  longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
+
