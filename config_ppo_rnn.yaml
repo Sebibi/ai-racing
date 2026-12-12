@@ -20,8 +20,8 @@ train:
 
   updates: 2000
   episode_seconds: [120.0, 300.0]
-  rollout_steps: 24  # Consecutive control ticks per car in each sequence.
-  num_mini_batches: 4  # Divide the cars among minibatches each epoch.
+  rollout_steps: 128  # Consecutive control ticks per car in each sequence.
+  num_mini_batches: 16  # Divide the cars among minibatches each epoch.
   ppo_epochs: 5
   learning_rate: 1.0e-3
   desired_kl: 0.01
@@ -40,7 +40,7 @@ train:
   eval_interval: 100
   eval_init_speed: 90.0
   wandb_project: ai-racing
-  wandb_mode: offline
+  wandb_mode: online
   cpu_threads: 4
 
 play:
