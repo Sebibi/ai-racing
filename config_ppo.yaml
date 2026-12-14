@@ -36,9 +36,9 @@ train:
 
   updates: 2000
   episode_seconds: [120.0, 300.0]  # Sample a new timeout for each car at reset.
-  rollout_steps: 24
+  rollout_steps: 128
 
-  num_mini_batches: 4
+  num_mini_batches: 16
   ppo_epochs: 5
   learning_rate: 1.0e-3
   desired_kl: 0.01

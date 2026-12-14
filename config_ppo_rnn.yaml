@@ -9,7 +9,7 @@ shared:
 train:
   controller: ppo_rnn
   device: auto
-  num_envs: 512
+  num_envs: 4096
   hidden_size: 64
   physics_dt: 0.1
   controller_dt: 0.1
@@ -44,13 +44,21 @@ train:
   cpu_threads: 4
 
 play:
+
+  # PPO playback measures centerline progress. Use reference: opt to plot the racing line.
   controller: ppo_rnn
-  checkpoint: null  # Use runs/training/ppo_rnn/latest.pt.
-  reference: centerline
+  checkpoint: null # runs/training/ppo/20261211T170144Z-0rsdzuka/policy.pt
+  reference: opt
+  racing_line: runs/planning/spielberg_latest
+  physics_dt: 0.1
+  controller_dt: 0.1
+
   num_laps: 1
-  speed: 90.0
-  device: auto
+  speed: 90
+  device: auto  # Use auto to select CUDA when available.
   render: true
   fps: 10
   playback_rate: 2.0
   camera_width: 240.0
+  output_dir: null
+  longitudinal_gain: 1.00  # Fresh PPO runs default to 1.15. Resumed runs use the saved gain.
