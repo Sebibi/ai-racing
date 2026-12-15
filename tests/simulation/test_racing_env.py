@@ -154,6 +154,34 @@ def test_buffer_clears_after_all_cars_crash_on_the_first_step() -> None:
     assert not env.step(recovered.set("action", action))["next", "off_track"].any()
 
 
+@pytest.mark.parametrize("from_buffer", [False, True])
+def test_evaluation_starts_mix_with_training_resets(from_buffer: bool) -> None:
+    track = circle(radius=50)
+    line = RacingLine(0.97 * track.sample_center(track.knot_stations[:-1]))
+    env = RacingEnv(track, PointMass(), num_envs=32, controller_dt=0.1, start_speed=18, episode_seconds=1,
+                    progress_racing_line=line, reset_from_buffer=from_buffer, eval_start_fraction=0.5,
+                    eval_init_speed=90)
+    env.enable_recurrence(8)
+    env.set_seed(42)
+    state = env.reset()
+    if from_buffer:
+        rollout = env.step(state.set("action", torch.zeros_like(state["previous_action"])))
+        env.update_reset_buffer(rollout)
+        state = env.reset()
+
+    at_origin = state["station"] == 0
+    assert at_origin.any() and (~at_origin).any()
+    starts = state[at_origin]
+    torch.testing.assert_close(starts["speed_mps"], torch.full_like(starts["speed_mps"], 90))
+    torch.testing.assert_close(starts["position"], track.sample_center(starts["station"]))
+    racing_station = starts["racing_station"]
+    distance_to_origin = torch.minimum(racing_station, line.lap_length - racing_station)
+    torch.testing.assert_close(distance_to_origin, torch.zeros_like(distance_to_origin), atol=1e-8, rtol=0)
+    for key in ("previous_action", "local_acceleration", "recurrent_state"):
+        assert not starts[key].count_nonzero()
+    assert starts["is_init"].all()
+
+
 def test_random_timeouts_only_resample_for_cars_that_reset() -> None:
     env = RacingEnv(circle(), PointMass(), num_envs=64, controller_dt=0.1, start_speed=5, episode_seconds=(0.3, 0.7))
     env.set_seed(42)

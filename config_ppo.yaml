@@ -57,6 +57,7 @@ train:
 
   eval_interval: 100  # Run one deterministic lap every 100 updates and at the end. Use 0 to disable.
   eval_init_speed: 90.0  # Initial speed at the centerline start/finish line in m/s.
+  eval_start_fraction: 0.05  # Share of training resets using the evaluation start position and speed.
 
   wandb_project: ai-racing
   wandb_mode: online

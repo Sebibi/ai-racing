@@ -72,7 +72,34 @@ def test_records_lap_time_from_progress_crossing() -> None:
     assert metrics["lap_times_s"] == pytest.approx(
         [2 * pi * 10 / metrics["mean_speed_mps"]], abs=0.05
     )
+    assert metrics["clean_laps"] == 1
+    assert metrics["clean_lap_times_s"] == metrics["lap_times_s"]
+    assert metrics["first_off_track_s"] is None
     assert metrics["max_cross_track_error_m"] < 0.05
+
+
+@pytest.mark.parametrize("exit_at_finish", [False, True])
+def test_playback_station_crossing_after_leaving_the_track_is_not_a_clean_lap(
+    monkeypatch: pytest.MonkeyPatch, exit_at_finish: bool,
+) -> None:
+    track = circle(radius=10, track_width=4)
+    vehicle = PointMass()
+    controller = StanleyController(mass=vehicle.mass)
+    simulation = CenterlineSimulation(vehicle, controller, CenterlineReference(track, 7))
+
+    def step(state, **_):
+        station = state["station"] + 0.6 * track.lap_length
+        frame = track.sample_frame(station)
+        off_track = bool(station >= track.lap_length) == exit_at_finish
+        position = frame.center + frame.left * (frame.left_width + 0.5) * off_track
+        return state.clone().update({"station": station, "position": position})
+
+    monkeypatch.setattr(simulation, "step", step)
+    metrics = record_rollout(simulation, 0.2).metrics()
+    assert metrics["completed_laps"] == 1
+    assert metrics["clean_laps"] == 0
+    assert metrics["clean_lap_times_s"] == []
+    assert metrics["first_off_track_s"] == pytest.approx(0.2 if exit_at_finish else 0.1)
 
 
 def test_lap_rollout_ends_at_the_first_sample_past_the_finish() -> None:
@@ -122,3 +149,4 @@ def test_bundled_optimized_line_changes_the_rollout_reference() -> None:
     )
     assert rollout.metrics()["reference_lap_length_m"] == line.lap_length.item()
     assert rollout.metrics()["max_cross_track_error_m"] < 0.1
+    assert rollout.metrics()["first_off_track_s"] is None

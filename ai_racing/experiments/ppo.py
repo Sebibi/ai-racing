@@ -25,6 +25,21 @@ _PHASE_CONDITIONS = (*PHASE_NAMES, "braking")
 _PHASE_STD_METRICS = ("mean_policy_std_post_tanh", "mean_policy_std_post_tanh_longitudinal", "mean_policy_std_post_tanh_lateral")
 
 
+class _ClipPPOLossWithKL(ClipPPOLoss):
+    kl: torch.Tensor
+
+    def _log_weight(self, tensordict: TensorDictBase, adv_shape: torch.Size):
+        # The PPO forward replaces loc and scale with the current policy's outputs.
+        old_loc, old_scale = tensordict["loc"], tensordict["scale"]
+        result = super()._log_weight(tensordict, adv_shape)
+        _, current, _, _ = result
+        with torch.no_grad():
+            # The tanh transform is the same for both policies.
+            previous = Independent(Normal(old_loc, old_scale, validate_args=False), 1)
+            self.kl = kl_divergence(previous, current.base_dist).mean()
+        return result
+
+
 @dataclass(frozen=True)
 class PPOTraining:
     updates: int = 200
@@ -115,7 +130,8 @@ def train_ppo(
     actor = controller.actor.train(recurrent)
     critic = ValueOperator(ppo_mlp(controller.hidden_size, 1).to(env.force_scale), in_keys=["observation"]).eval()
     advantage = GAE(gamma=settings.gamma, lmbda=settings.gae_lambda, value_network=critic).to(env.device)
-    loss_module = ClipPPOLoss(
+    loss_type = _ClipPPOLossWithKL if settings.desired_kl > 0 else ClipPPOLoss
+    loss_module = loss_type(
         actor, critic, clip_epsilon=settings.clip_epsilon,
         loss_critic_type="l2", clip_value=settings.clip_value if settings.use_clipped_value_loss else None,
         entropy_bonus=settings.entropy_coef > 0, entropy_coeff=settings.entropy_coef,
@@ -150,15 +166,14 @@ def train_ppo(
                     minibatch = training_batch[indices]
                     with set_recurrent_mode(recurrent):
                         loss = loss_module(minibatch)
-                        if settings.desired_kl > 0:
-                            with torch.no_grad():
-                                kl = _policy_kl(actor, minibatch)
-                            group = optimizer.param_groups[0]
-                            group["lr"] = _adapt_learning_rate(
-                                group["lr"], kl.item(), settings.desired_kl,
-                                lr_update_ratio=settings.lr_update_ratio, min_lr=settings.min_lr, max_lr=settings.max_lr,
-                            )
-                            loss.set("kl", kl)
+                    if isinstance(loss_module, _ClipPPOLossWithKL):
+                        kl = loss_module.kl
+                        group = optimizer.param_groups[0]
+                        group["lr"] = _adapt_learning_rate(
+                            group["lr"], kl.item(), settings.desired_kl,
+                            lr_update_ratio=settings.lr_update_ratio, min_lr=settings.min_lr, max_lr=settings.max_lr,
+                        )
+                        loss.set("kl", kl)
                     total = loss["loss_objective"] + settings.value_loss_coef * loss["loss_critic"]
                     if settings.entropy_coef > 0:
                         total = total + loss["loss_entropy"]
@@ -202,7 +217,7 @@ def train_ppo(
             })
             losses = torch.stack(diagnostics).mean(0)
             # TorchRL reports ESS across cars separately at each sequence step.
-            tensors["ppo/ESS"] = losses["ESS"].mean()
+            tensors["ppo/ESS_per_timestep" if recurrent else "ppo/ESS"] = losses["ESS"].mean()
             tensors.update({f"ppo/{key}": losses[key] for key in (
                 "loss_objective", "loss_critic", "entropy", "clip_fraction", "value_clip_fraction", "kl", "kl_approx",
                 "gradient_norm", "actor_gradient_norm", "critic_gradient_norm",
@@ -293,13 +308,6 @@ def _evaluate_policy(actor: ProbabilisticActor, env: RacingEnv) -> dict[str, flo
     if lap_times:
         metrics["eval/median_lap_time_seconds"] = median(lap_times)
     return metrics
-
-
-def _policy_kl(actor: ProbabilisticActor, minibatch: TensorDictBase) -> torch.Tensor:
-    # Both policies use the same tanh transform, so compare their base Gaussians.
-    previous = Independent(Normal(minibatch["loc"], minibatch["scale"], validate_args=False), 1)
-    current = actor.get_dist(minibatch.select(*actor.in_keys)).base_dist
-    return kl_divergence(previous, current).mean()
 
 
 def _adapt_learning_rate(

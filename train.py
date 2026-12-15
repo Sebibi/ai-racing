@@ -62,6 +62,7 @@ def _train_ppo() -> int:
         "longitudinal_gain": DEFAULT_LONGITUDINAL_GAIN,
         "reset_speed_reduction": RacingEnv.RESET_SPEED_REDUCTION,
         "reset_from_buffer": False,
+        "eval_start_fraction": 0.0,
         **training_defaults,
     }
     parser.add_argument("--track", help="Preset, bundled circuit, or track CSV.")
@@ -145,6 +146,10 @@ def _train_ppo() -> int:
     parser.add_argument("--max-grad-norm", type=float, help="Maximum gradient norm for each of the actor and critic.")
     parser.add_argument("--eval-interval", type=int, help="PPO updates between deterministic evaluations. Use 0 to disable.")
     parser.add_argument("--eval-init-speed", type=float, help="Initial speed for the evaluation lap in m/s (default: 18).")
+    parser.add_argument(
+        "--eval-start-fraction", type=float,
+        help="Fraction of training resets that use the evaluation start position and initial speed (default: 0).",
+    )
     parser.add_argument("--eval-episodes", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--wandb-project", default="ai-racing", help="Weights & Biases project name.")
     parser.add_argument("--wandb-entity", help="Weights & Biases team or user name.")
@@ -255,7 +260,8 @@ def _train_ppo() -> int:
         env = RacingEnv(
             track, vehicle, num_envs=args.num_envs, episode_seconds=args.episode_seconds,
             reset_samples=reset_samples, reset_racing_line=reset_racing_line,
-            reset_speed_reduction=args.reset_speed_reduction, reset_from_buffer=args.reset_from_buffer, **env_options,
+            reset_speed_reduction=args.reset_speed_reduction, reset_from_buffer=args.reset_from_buffer,
+            eval_start_fraction=args.eval_start_fraction, eval_init_speed=settings.eval_init_speed, **env_options,
         )
         env.set_seed(args.seed)
         evaluation_env = None

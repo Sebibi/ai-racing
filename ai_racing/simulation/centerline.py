@@ -3,6 +3,7 @@ from collections.abc import Callable, Iterator
 from fractions import Fraction
 
 import torch
+from scipy.spatial import cKDTree
 from tensordict import TensorDict, TensorDictBase
 from torch import Tensor
 
@@ -24,6 +25,27 @@ def split_ticks(remaining: int, period: int, phase: int) -> Iterator[tuple[int, 
         yield ticks, phase
         remaining -= ticks
         phase = (phase + ticks) % period
+
+
+def nearest_station_hint(path: Track | RacingLine, position: Tensor) -> Tensor:
+    """Seed a local projection from nearby spline samples outside the dynamics loop."""
+    length = path.lap_length
+    grid = torch.arange(0, length.item(), 2, device=length.device, dtype=length.dtype)
+    stations = torch.cat((path.knot_stations[:-1], grid))
+    tree = cKDTree(path.sample_center(stations).detach().cpu().numpy())
+    _, indices = tree.query(position.detach().cpu().numpy())
+    return stations[torch.as_tensor(indices, device=length.device)]
+
+
+def project_station(path: Track | RacingLine, position: Tensor, station: Tensor) -> Tensor:
+    """Refine a nearby station hint while preserving unwrapped lap progress."""
+    for _ in range(2):
+        center = path.sample_center(station)
+        tangent = path.sample_center(station, derivative=1)
+        residual = position - center
+        step = (residual * tangent).sum(dim=-1) / tangent.square().sum(dim=-1).clamp_min(1e-6)
+        station = station + step
+    return station
 
 
 class CenterlineReference:
@@ -77,14 +99,7 @@ class CenterlineReference:
 
     def project(self, position: Tensor, station: Tensor) -> Tensor:
         """Refine a nearby station hint while preserving unwrapped lap progress."""
-        # Locally minimize squared distance using the centerline tangent.
-        for _ in range(2):
-            center = self.path.sample_center(station)
-            tangent = self.path.sample_center(station, derivative=1)
-            residual = position - center
-            step = (residual * tangent).sum(dim=-1) / tangent.square().sum(dim=-1).clamp_min(1e-6)
-            station = station + step
-        return station
+        return project_station(self.path, position, station)
 
     def initial_state(self, station: Tensor, *, start_speed: float | None = None) -> TensorDict:
         reference = self.sample(station)

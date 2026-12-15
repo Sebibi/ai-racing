@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from tensordict import TensorDictBase
 from tqdm import tqdm
 
-from .centerline import CenterlineSimulation
+from .centerline import CenterlineSimulation, nearest_station_hint, project_station
 
 _LAP_TIME_LIMIT_FACTOR = 3
 _ROLLOUT_BLOCK_STEPS = 64
@@ -51,6 +51,7 @@ class Rollout:
     yaw: NDArray
     acceleration: NDArray
     control: ControlTrace | None = None
+    first_off_track_s: float | None = None
 
     @property
     def target_speeds(self) -> NDArray:
@@ -68,6 +69,10 @@ class Rollout:
             self.progress[arrivals] - self.progress[arrivals - 1]
         )
         crossings = self.time[arrivals - 1] + fraction * (self.time[arrivals] - self.time[arrivals - 1])
+        lap_times = np.diff(crossings, prepend=0.0)
+        clean_laps = len(crossings)
+        if self.first_off_track_s is not None:
+            clean_laps = int(np.searchsorted(self.time[arrivals], self.first_off_track_s))
         min_target = float(np.min(self.target_speed))
         max_target = float(np.max(self.target_speed))
         return {
@@ -75,7 +80,10 @@ class Rollout:
             "reference_lap_length_m": self.lap_length,
             "progress_m": float(self.progress[-1]),
             "completed_laps": len(crossings),
-            "lap_times_s": np.diff(crossings, prepend=0.0).tolist(),
+            "lap_times_s": lap_times.tolist(),
+            "clean_laps": clean_laps,
+            "clean_lap_times_s": lap_times[:clean_laps].tolist(),
+            "first_off_track_s": self.first_off_track_s,
             "target_speed_mps": min_target if min_target == max_target else None,
             "min_target_speed_mps": min_target,
             "max_target_speed_mps": max_target,
@@ -199,6 +207,14 @@ def record_rollout(
         )
     if not all(torch.isfinite(tensor).all() for tensor in signals):
         raise ValueError("Rollout produced non-finite telemetry.")
+    track = reference.track
+    track_station = station
+    if reference.path is not track:
+        # Start the projection near the followed line, even when the car is far off track.
+        hint = nearest_station_hint(track, desired["position"])
+        track_station = project_station(track, position, hint)
+    relative_offset = track.sample_frame(track_station).relative_offset(position)
+    off_track = np.flatnonzero((relative_offset.abs() > 1).cpu().numpy())
     return Rollout(
         time=np.arange(steps + 1) * dt,
         position=position.cpu().numpy(),
@@ -210,4 +226,5 @@ def record_rollout(
         yaw=yaw.cpu().numpy(),
         acceleration=acceleration.cpu().numpy(),
         control=control,
+        first_off_track_s=float(off_track[0] * dt) if off_track.size else None,
     )

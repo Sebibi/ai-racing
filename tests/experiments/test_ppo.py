@@ -15,7 +15,7 @@ import play
 import train
 from ai_racing.controllers import PPOController
 from ai_racing.controllers.ppo import read_ppo_checkpoint
-from ai_racing.experiments.ppo import _adapt_learning_rate, _evaluate_policy, _rollout_metrics
+from ai_racing.experiments.ppo import _ClipPPOLossWithKL, _adapt_learning_rate, _evaluate_policy, _rollout_metrics
 from ai_racing.planning.artifacts import PLAN_FORMAT
 from ai_racing.planning.track_phases import PHASE_NAMES, TRACK_PHASES, TrackPhases
 from ai_racing.simulation import CenterlineReference, PointMass
@@ -269,7 +269,6 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
     initial_weights = {}
     logged_metrics = []
     train_ppo = train.train_ppo
-    loss_forward = ClipPPOLoss.forward
 
     def capture_initial_weights(controller, env, settings, log_metrics, *, resume=None, evaluation_env=None, track_phases=None):
         initial_weights.update({key: param.clone() for key, param in controller.actor.state_dict().items()})
@@ -337,6 +336,9 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             logged_metrics.append(metrics)
             log_metrics(metrics, frames)
 
+        loss_type = _ClipPPOLossWithKL if settings.desired_kl > 0 else ClipPPOLoss
+        loss_forward = loss_type.forward
+
         def inspect_loss(loss_module, batch):
             minibatches.append(batch)
             assert loss_module.clip_epsilon.item() == pytest.approx(settings.clip_epsilon)
@@ -347,7 +349,7 @@ def test_training_publishes_policy_and_playback_uses_saved_settings(
             return loss_forward(loss_module, batch)
 
         with monkeypatch.context() as loss_patch:
-            loss_patch.setattr(ClipPPOLoss, "forward", inspect_loss)
+            loss_patch.setattr(loss_type, "forward", inspect_loss)
             return train_ppo(
                 controller, env, settings, capture_metrics, resume=resume,
                 evaluation_env=evaluation_env, track_phases=track_phases,

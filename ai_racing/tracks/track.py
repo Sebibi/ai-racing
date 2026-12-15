@@ -15,6 +15,19 @@ class TrackSection(NamedTuple):
     right: Tensor
 
 
+class TrackFrame(NamedTuple):
+    center: Tensor
+    forward: Tensor
+    left: Tensor
+    left_width: Tensor
+    right_width: Tensor
+
+    def relative_offset(self, position: Tensor) -> Tensor:
+        """Measure signed lateral offset in units of the width on that side."""
+        offset = ((position - self.center) * self.left).sum(dim=-1)
+        return offset / torch.where(offset >= 0, self.left_width, self.right_width)
+
+
 class Track(nn.Module):
     """Closed circuit with aligned periodic cubic splines in world XY meters.
 
@@ -130,6 +143,16 @@ class Track(nn.Module):
     def sample_center(self, station: Tensor | float, *, derivative: int = 0) -> Tensor:
         """Evaluate just the centerline at the given lap stations."""
         return _sample_spline(self._stations, self._coefficients[:, :, 0], station, derivative)
+
+    def sample_frame(self, station: Tensor | float) -> TrackFrame:
+        """Sample the centerline frame and the two lateral half-widths."""
+        center, left_edge, right_edge = self.sample(station)
+        tangent = self.sample_center(station, derivative=1)
+        forward = tangent / tangent.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        left = torch.stack((-forward[..., 1], forward[..., 0]), dim=-1)
+        left_width = ((left_edge - center) * left).sum(dim=-1).clamp_min(0.01)
+        right_width = ((center - right_edge) * left).sum(dim=-1).clamp_min(0.01)
+        return TrackFrame(center, forward, left, left_width, right_width)
 
     def sample_boundaries(self, station: Tensor | float) -> Tensor:
         """Evaluate the left and right boundaries with shape `(*station.shape, 2, 2)`."""

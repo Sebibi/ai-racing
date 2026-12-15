@@ -370,6 +370,10 @@ each car's own reference. Speed errors use the target speed shown in the charts.
 The output directory defaults to `runs/play_compare/`. Its `metrics.json`
 summarizes all cars in config order. Each `car-NN/` directory contains the
 source and resolved config, metrics, telemetry, and control forces.
+Playback metrics count clean laps completed before the first physics sample
+outside the track boundaries. `clean_laps` and `clean_lap_times_s` summarize
+those laps, and `first_off_track_s` gives the time of the first exit. The
+`completed_laps` and `lap_times_s` fields record station crossings.
 
 ## PPO training and playback
 
@@ -432,6 +436,9 @@ default). Evaluation uses a fixed timeout equal to `--episode-seconds`, or the
 upper bound when a range is configured. `--eval-interval` sets how many PPO
 updates to wait between evaluations. Evaluation also runs after the final update
 when enabled.
+`--eval-start-fraction` (`train.eval_start_fraction`) uses the evaluation
+position and speed for that fraction of training resets. The GRU config uses
+5% of resets for 90 m/s starts at the start/finish line, with zero hidden state.
 
 PPO multiplies its forward command by `--longitudinal-gain` and clips it to
 `[-1, 1]`. Fresh training defaults to a gain of 1.15. Playback and resumed
@@ -450,7 +457,9 @@ It starts at zero for centerline and planned starts. It takes the place of the
 two lateral coordinates at 0 m, which are already represented by the track widths.
 
 Training logs reward, speed, track offset, off-track rate, lap times, throughput,
-and PPO diagnostics to Weights & Biases. Episode reward and progress are divided
+and PPO diagnostics to Weights & Biases. `ppo/ESS_per_timestep` averages the
+GRU's effective sample size across sequence timesteps. The MLP logs
+`ppo/ESS` over its flat minibatch. Episode reward and progress are divided
 by each completed episode's step count before averaging. The default
 `--wandb-mode offline` stores the run alongside the policy. Use
 `--wandb-mode online --wandb-project ai-racing` to sync during training. Online

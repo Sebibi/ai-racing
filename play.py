@@ -251,7 +251,10 @@ def record_playback(
     plot_rollout = _plot_rollout(rollout, run)
     metrics = (plot_rollout if plotted_speed_metrics else rollout).metrics()
     for lap_number, lap_time in enumerate(metrics["lap_times_s"], start=1):
-        logger.info("Lap %d completed in %.2f s", lap_number, lap_time)
+        label = "Clean lap" if lap_number <= metrics["clean_laps"] else "Lap station crossing"
+        logger.info("%s %d in %.2f s", label, lap_number, lap_time)
+    if metrics["first_off_track_s"] is not None:
+        logger.warning("First off-track sample at %.2f s", metrics["first_off_track_s"])
     if metrics["completed_laps"] < args.num_laps:
         logger.warning(
             "Stopped after %.2f simulated seconds with %d of %d laps completed",
@@ -287,8 +290,8 @@ def record_playback(
     save_rollout_csv(output, plot_rollout)
 
     logger.info(
-        "%d laps, peak cross-track error %.3f m, peak speed error %.3f m/s",
-        metrics["completed_laps"], metrics["max_cross_track_error_m"], metrics["max_speed_error_mps"],
+        "%d clean laps, peak cross-track error %.3f m, peak speed error %.3f m/s",
+        metrics["clean_laps"], metrics["max_cross_track_error_m"], metrics["max_speed_error_mps"],
     )
     return plot_rollout, metrics
 

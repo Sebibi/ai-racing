@@ -40,13 +40,15 @@ def save_plots(
     window.resize(1400, 900)
     window.ci.layout.setColumnStretchFactor(0, 3)
     window.ci.layout.setColumnStretchFactor(1, 2)
-    lap_times = rollout.metrics()["lap_times_s"]
+    lap_times = rollout.metrics()["clean_lap_times_s"]
     if len(lap_times) == 1:
-        lap_label = f"Lap time {lap_times[0]:.2f} s"
+        lap_label = f"Clean lap {lap_times[0]:.2f} s"
     elif lap_times:
-        lap_label = f"{len(lap_times)} laps · Best {min(lap_times):.2f} s · Last {lap_times[-1]:.2f} s"
+        lap_label = f"{len(lap_times)} clean laps · Best {min(lap_times):.2f} s · Last {lap_times[-1]:.2f} s"
     else:
-        lap_label = f"0 completed laps · {rollout.time[-1]:.2f} s elapsed"
+        lap_label = f"0 clean laps · {rollout.time[-1]:.2f} s elapsed"
+    if rollout.first_off_track_s is not None:
+        lap_label += f" · Off track at {rollout.first_off_track_s:.2f} s"
     if label:
         lap_label = f"{escape(label)} · {lap_label}"
     window.addLabel(lap_label, row=0, col=0, colspan=2, color="#e0e9f4", size="14pt")

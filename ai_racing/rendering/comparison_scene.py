@@ -34,7 +34,7 @@ def comparison_cars(rollouts: dict[str, Rollout]) -> list[ComparisonCar]:
         rgb = hsv_to_rgb(index * 0.618034 % 1, 0.65, 0.95)
         colors.append("#" + "".join(f"{round(255 * channel):02x}" for channel in rgb))
     return [
-        ComparisonCar(label, rollout, color, rollout.metrics()["lap_times_s"])
+        ComparisonCar(label, rollout, color, rollout.metrics()["clean_lap_times_s"])
         for (label, rollout), color in zip(rollouts.items(), colors[:len(rollouts)], strict=True)
     ]
 
@@ -110,11 +110,11 @@ def comparison_report(
     add_traction_envelope(traction, acceleration_limits, acceleration, acceleration_envelope)
     for car, label in zip(cars, labels, strict=True):
         if len(car.lap_times) == 1:
-            summary = f"Lap {car.lap_times[0]:.2f} s"
+            summary = f"Clean lap {car.lap_times[0]:.2f} s"
         elif car.lap_times:
-            summary = f"{len(car.lap_times)} laps · Best {min(car.lap_times):.2f} s"
+            summary = f"{len(car.lap_times)} clean laps · Best {min(car.lap_times):.2f} s"
         else:
-            summary = f"0 laps · {car.rollout.time[-1]:.2f} s elapsed"
+            summary = f"0 clean laps · {car.rollout.time[-1]:.2f} s elapsed"
         label.setText(f"{escape(car.label)} · {summary}", color=car.color, size="10pt")
         diagram.plot(*car.rollout.position.T, pen=pg.mkPen(car.color, width=2), antialias=True)
         ax, ay = car.rollout.acceleration.T
@@ -201,7 +201,7 @@ class ComparisonScene:
             elif len(car.lap_times) >= self._num_laps:
                 status = f"Finished · {sum(car.lap_times):.2f} s"
             else:
-                status = f"Stopped · {len(car.lap_times)} laps"
+                status = f"Stopped · {len(car.lap_times)} clean laps"
             self._labels[index].setText(f"{escape(car.label)} · {status}", color=car.color, size="10pt")
         self._map_cars.setData(x=positions[:, 0], y=positions[:, 1], brush=self._brushes)
         ax, ay = np.asarray(grip).reshape(-1, 2).T

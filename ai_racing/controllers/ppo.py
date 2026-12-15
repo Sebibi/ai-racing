@@ -78,14 +78,9 @@ class RacingFeatures(nn.Module):
         self, state: TensorDictBase, *, previous_action: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         station = state["station"]
-        center, left_edge, right_edge = self.track.sample(station)
-        tangent = self.track.sample_center(station, derivative=1)
-        forward = tangent / tangent.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        left = torch.stack((-forward[..., 1], forward[..., 0]), dim=-1)
-        left_width = ((left_edge - center) * left).sum(dim=-1).clamp_min(0.01)
-        right_width = ((center - right_edge) * left).sum(dim=-1).clamp_min(0.01)
-        offset = ((state["position"] - center) * left).sum(dim=-1)
-        relative_offset = offset / torch.where(offset >= 0, left_width, right_width)
+        frame = self.track.sample_frame(station)
+        center, forward, left, left_width, right_width = frame
+        relative_offset = frame.relative_offset(state["position"])
         heading = state["yaw"] - torch.atan2(forward[..., 1], forward[..., 0])
         speed = state["velocity"].norm(dim=-1)
         local = torch.stack(
